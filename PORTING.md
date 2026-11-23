@@ -14,7 +14,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Running electra (job runner) | ✅ | ❔ | ❌ |
 | Scripting socket (`--listen` / `--send`) | ✅ | ❔ | ❌ |
 | File dialogs | ✅ | ⚠️ zenity | ❌ |
-| Open externally / play at timestamp | ✅ | ❔ | ⚠️ no seek |
+| Open files and links, show in file manager | ✅ | ⚠️ folder only | ❔ |
 | Trackpad scrolling, rubber band, pinch | ✅ | ⚠️ | ⚠️ |
 | Scroll events resampled to frames (no judder) | ✅ | ❌ | ❌ |
 | Prompt window move/resize, redraw while resizing | ✅ | ⚠️ | ❌ |
@@ -58,11 +58,11 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Windows: stubbed (`plat_dialog_open` returns false). Needs `IFileOpenDialog` (multi-select,
   folder picking).
 
-### Opening files and videos externally — `src/platform.c`
+### Opening files and showing them in the file manager — `src/platform.c`
 - `plat_open`: `open` (macOS), `xdg-open` (Linux), `ShellExecuteA` (Windows; ANSI, so non-ASCII paths break).
-- `plat_play_video` (seek to timestamp): mpv from `PATH`, then hard-coded
-  `/Applications/IINA.app/...` and `/Applications/VLC.app/...`. On Linux only mpv and `vlc` from
-  `PATH` apply (untested). Windows opens the file without seeking.
+- `plat_reveal` (the toolbars' folder button): `open -R` (Finder, file selected); Linux opens the
+  containing folder with `xdg-open` (no selection; `dbus-send ... org.freedesktop.FileManager1.ShowItems`
+  would select it); Windows `explorer /select,` (untested).
 - Spawning uses a double `fork` + `execvp` (POSIX).
 
 ### Gestures and scrolling — `src/platform.c` (`plat_gestures_*`), `src/input.c`

@@ -804,6 +804,13 @@ static void toolbar_title(Rectangle r, const char *title, float left, float righ
     ui_text_in(F.bold, title, (Rectangle){ x, r.y, w + 1, r.height }, 0, T.text);
 }
 
+// The toolbars' last button: the document's folder in Finder (or the platform's file manager)
+static bool reveal_button(Rectangle r) {
+    char tip[64];
+    snprintf(tip, sizeof(tip), "Show in %s", PLAT_FILE_MANAGER);
+    return ui_icon_button(r, ICON_FOLDER, tip, true);
+}
+
 static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     DrawRectangleRec(r, T.panel);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
@@ -817,9 +824,9 @@ static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     float left = x + pw;
 
     float rx = r.x + r.width - 10;
-    rx -= 150;
-    if (ui_button((Rectangle){ rx, cy, 150, 30 }, "Open externally", BTN_GHOST, ICON_EXTERNAL)) plat_open(pdf_path(d));
-    rx -= 14;
+    rx -= 30;
+    if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(pdf_path(d));
+    rx -= 12;
     DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
     rx -= 38;
     if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Fit width (0)", true)) pdf_fit_width(d);
@@ -845,13 +852,8 @@ static void draw_video_toolbar(Rectangle r, Video *v) {
     ui_text_in(F.ui, buf, (Rectangle){ left, r.y, w + 2, r.height }, 0, T.muted);
     left += w;
 
-    float rx = r.x + r.width - 10 - 150;
-    if (ui_button((Rectangle){ rx, cy, 150, 30 }, "Open externally", BTN_GHOST, ICON_EXTERNAL)) {
-        char msg[512];
-        video_pause(v);
-        plat_play_video(video_path(v), video_time(v), msg, sizeof(msg));
-        toast(false, "%s", msg);
-    }
+    float rx = r.x + r.width - 10 - 30;
+    if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(video_path(v));
     toolbar_title(r, video_title(v), left, rx);
 }
 

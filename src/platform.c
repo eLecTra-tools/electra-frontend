@@ -177,11 +177,12 @@ double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClic
 
 void plat_open(const char *path) { ShellExecuteA(NULL, "open", path, NULL, NULL, SW_SHOWNORMAL); }
 
-bool plat_play_video(const char *path, double seconds, char *msg, int msglen) {
-    (void)seconds;
-    plat_open(path);
-    snprintf(msg, msglen, "Opened video (timestamp seeking not supported on Windows yet)");
-    return true;
+const char *const PLAT_FILE_MANAGER = "Explorer";
+
+void plat_reveal(const char *path) {
+    char args[2200];
+    snprintf(args, sizeof(args), "/select,\"%s\"", path);
+    ShellExecuteA(NULL, "open", "explorer.exe", args, NULL, SW_SHOWNORMAL);
 }
 
 bool plat_dialog_open(int kind, const char *prompt, int tag) { (void)kind; (void)prompt; (void)tag; return false; }
@@ -222,74 +223,25 @@ void plat_open(const char *path) {
     spawn_detached(argv);
 }
 
-static bool is_executable(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0 && S_ISREG(st.st_mode) && access(p, X_OK) == 0;
-}
-
-// Apps launched from Finder get a minimal PATH, so also probe the usual install locations
-static bool find_tool(const char *name, char *out, int outlen) {
-    static const char *dirs[] = { "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/snap/bin", NULL };
-    const char *path = getenv("PATH");
-    if (path) {
-        char buf[4096];
-        snprintf(buf, sizeof(buf), "%s", path);
-        for (char *dir = strtok(buf, ":"); dir; dir = strtok(NULL, ":")) {
-            snprintf(out, outlen, "%s/%s", dir, name);
-            if (is_executable(out)) return true;
-        }
-    }
-    for (int i = 0; dirs[i]; i++) {
-        snprintf(out, outlen, "%s/%s", dirs[i], name);
-        if (is_executable(out)) return true;
-    }
-    return false;
-}
-
-static void fmt_time(double s, char *out, int outlen) {
-    int t = (int)s;
-    if (t >= 3600) snprintf(out, outlen, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
-    else snprintf(out, outlen, "%02d:%02d", t / 60, t % 60);
-}
-
-bool plat_play_video(const char *path, double seconds, char *msg, int msglen) {
-    char tool[1024], start[64], when[32];
-    fmt_time(seconds, when, sizeof(when));
-
-    if (find_tool("mpv", tool, sizeof(tool))) {
-        snprintf(start, sizeof(start), "--start=%.0f", seconds);
-        const char *argv[] = { tool, "--force-window=yes", "--keep-open=yes", start, path, NULL };
-        spawn_detached(argv);
-        snprintf(msg, msglen, "Playing in mpv from %s", when);
-        return true;
-    }
 #ifdef __APPLE__
-    if (is_executable("/Applications/IINA.app/Contents/MacOS/iina-cli")) {
-        snprintf(start, sizeof(start), "--mpv-start=%.0f", seconds);
-        const char *argv[] = { "/Applications/IINA.app/Contents/MacOS/iina-cli", path, start, NULL };
-        spawn_detached(argv);
-        snprintf(msg, msglen, "Playing in IINA from %s", when);
-        return true;
-    }
-    if (is_executable("/Applications/VLC.app/Contents/MacOS/VLC")) {
-        snprintf(start, sizeof(start), "--start-time=%.0f", seconds);
-        const char *argv[] = { "/Applications/VLC.app/Contents/MacOS/VLC", start, path, NULL };
-        spawn_detached(argv);
-        snprintf(msg, msglen, "Playing in VLC from %s", when);
-        return true;
-    }
-#endif
-    if (find_tool("vlc", tool, sizeof(tool))) {
-        snprintf(start, sizeof(start), "--start-time=%.0f", seconds);
-        const char *argv[] = { tool, start, path, NULL };
-        spawn_detached(argv);
-        snprintf(msg, msglen, "Playing in VLC from %s", when);
-        return true;
-    }
-    plat_open(path);
-    snprintf(msg, msglen, "Opened video without seeking (install mpv, IINA or VLC to jump to %s)", when);
-    return true;
+const char *const PLAT_FILE_MANAGER = "Finder";
+
+void plat_reveal(const char *path) {
+    const char *argv[] = { "open", "-R", path, NULL };
+    spawn_detached(argv);
 }
+#else
+const char *const PLAT_FILE_MANAGER = "the file manager";
+
+void plat_reveal(const char *path) {   // xdg-open has no "select": open the folder itself
+    char dir[4096];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) *slash = '\0';
+    const char *argv[] = { "xdg-open", dir, NULL };
+    spawn_detached(argv);
+}
+#endif
 
 /* ---------------------------------------------------------------- dialogs */
 

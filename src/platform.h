@@ -8,9 +8,10 @@
 enum { DLG_FOLDER, DLG_VIDEOS, DLG_PDF };
 
 void plat_open(const char *path_or_url);
+// Shows the folder holding `path` in the file manager (on macOS, Finder with the file selected)
+void plat_reveal(const char *path);
+extern const char *const PLAT_FILE_MANAGER;   // "Finder", "Explorer", ...
 
-// Launches an external player seeking to `seconds`. msg receives a status line for the UI.
-bool plat_play_video(const char *path, double seconds, char *msg, int msglen);
 
 // Native file dialogs run on a background thread so the window keeps drawing.
 // `tag` is returned with the result to tell callers which field asked.
