@@ -32,8 +32,20 @@ float pdf_scroll(const PdfDoc *d);
 void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
 void pdf_set_scroll(PdfDoc *d, float scroll);
 void pdf_zoom_by(PdfDoc *d, float factor);
+void pdf_set_zoom(PdfDoc *d, float zoom);   // 1.0 = 100%; disables fit width
 void pdf_fit_width(PdfDoc *d);
 
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input_enabled);
+
+// Links on the pages visible in the last pdf_view call, with their screen rectangles
+typedef struct {
+    int page;                // 0-based page holding the link
+    Rectangle rect;
+    const char *uri;
+    int target_page;         // internal destination or -1
+} PdfLinkInfo;
+
+int pdf_visible_links(const PdfDoc *d, PdfLinkInfo *out, int max);
+bool pdf_busy(const PdfDoc *d);   // visible pages still waiting to be rasterized
 
 #endif

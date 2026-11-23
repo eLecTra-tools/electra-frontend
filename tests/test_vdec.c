@@ -1,0 +1,128 @@
+// test_vdec.c - Headless checks for the threaded video decoder (run under ASan/TSan too)
+#include "../src/vdec.h"
+
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+typedef struct {
+    VDec *d;
+    atomic_bool stop;
+    atomic_long frames_read;
+} AudioReader;
+
+// Plays the role of the audio device callback, at the same 4x speed as the test clock
+static void *audio_thread(void *arg) {
+    AudioReader *a = arg;
+    float buf[1920 * 2];
+    while (!atomic_load(&a->stop)) {
+        atomic_fetch_add(&a->frames_read, vdec_read_audio(a->d, buf, 1920));
+        usleep(10000);
+    }
+    return NULL;
+}
+
+static void test_playback(const char *path) {
+    char err[256];
+    VDec *d = vdec_open(path, 48000, err, sizeof(err));
+    CHECK(d != NULL);
+    if (!d) { printf("  open failed: %s\n", err); return; }
+    CHECK(vdec_width(d) == 320 && vdec_height(d) == 240);
+    CHECK(fabs(vdec_duration(d) - 4.0) < 0.2);
+    CHECK(vdec_has_audio(d));
+
+    unsigned char *rgba = malloc(320 * 240 * 4);
+    AudioReader a = { .d = d };
+    pthread_t th;
+    pthread_create(&th, NULL, audio_thread, &a);
+
+    // advance a clock 4x faster than real time and pull frames by it
+    double clock = 0, last_pts = -1, pts;
+    int frames = 0;
+    bool monotonic = true;
+    for (int step = 0; step < 400 && clock < 4.2; step++) {
+        if (vdec_take_frame(d, clock, false, rgba, &pts)) {
+            if (pts <= last_pts) monotonic = false;
+            last_pts = pts;
+            frames++;
+        }
+        clock += 0.04;
+        usleep(10000);
+    }
+    CHECK(monotonic);
+    CHECK(frames > 50);
+    CHECK(last_pts > 3.8);
+
+    // accurate seek: the first frame shown is the one at the target
+    vdec_seek(d, 2.0);
+    bool got = false;
+    for (int i = 0; i < 300 && !got; i++) {
+        got = vdec_take_frame(d, 2.0, true, rgba, &pts);
+        if (!got) usleep(5000);
+    }
+    CHECK(got);
+    CHECK(pts >= 1.96 && pts < 2.1);
+    double ac = -1;
+    for (int i = 0; i < 300 && !vdec_audio_clock(d, &ac); i++) usleep(5000);
+    CHECK(ac >= 1.9 && ac < 2.6);
+
+    // play to the end
+    clock = 2.0;
+    for (int i = 0; i < 600 && !vdec_finished(d); i++) {
+        vdec_take_frame(d, clock, false, rgba, &pts);
+        clock += 0.04;
+        usleep(5000);
+    }
+    atomic_store(&a.stop, true);
+    pthread_join(th, NULL);
+    // the audio reader stops early, so drain what is left before checking the end state
+    float sink[4096 * 2];
+    for (int i = 0; i < 400 && !vdec_finished(d); i++) {
+        vdec_read_audio(d, sink, 4096);
+        vdec_take_frame(d, 1e9, false, rgba, &pts);
+        usleep(5000);
+    }
+    CHECK(vdec_finished(d));
+    CHECK(atomic_load(&a.frames_read) > 48000);   // received over a second of audio
+
+    vdec_close(d);
+    free(rgba);
+}
+
+// Closing while the decoder thread is blocked on full buffers must not hang
+static void test_close_while_blocked(const char *path) {
+    char err[256];
+    for (int i = 0; i < 5; i++) {
+        VDec *d = vdec_open(path, 44100, err, sizeof(err));
+        CHECK(d != NULL);
+        if (!d) return;
+        usleep(i * 30000);
+        if (i % 2) vdec_seek(d, 1.0 + i * 0.3);
+        vdec_close(d);
+    }
+}
+
+static void test_errors(void) {
+    char err[256] = "";
+    VDec *d = vdec_open("/nonexistent/video.mp4", 48000, err, sizeof(err));
+    CHECK(d == NULL);
+    CHECK(err[0] != '\0');
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <test-video>\n", argv[0]);
+        return 2;
+    }
+    test_errors();
+    test_playback(argv[1]);
+    test_close_while_blocked(argv[1]);
+    printf(failures ? "vdec: %d check(s) failed\n" : "vdec: all checks passed\n", failures);
+    return failures != 0;
+}

@@ -1,8 +1,16 @@
-# eLecTra GUI - C + raylib + MuPDF
-#   make            build ./electra-gui
-#   make run        build and launch
-#   make install    symlink electra-gui into ~/.local/bin
-#   make test       headless checks for link parsing and progress tracking
+# eLecTra GUI - C + raylib + MuPDF + FFmpeg
+#   make                 build ./electra-gui
+#   make run             build and launch
+#   make install         symlink electra-gui into ~/.local/bin
+#
+# Tests
+#   make test            headless unit tests (links, runner, script language, video decoder)
+#   make test-asan       the same under AddressSanitizer + UndefinedBehaviorSanitizer
+#   make test-tsan       the same under ThreadSanitizer
+#   make test-all        all of the above
+#   make test-gui        scripted end-to-end run of the real app (needs a display)
+#   make test-gui-asan   the end-to-end run with an ASan+UBSan build of the app
+#   make test-gui-tsan   the end-to-end run with a TSan build of the app
 
 CC      ?= cc
 TARGET  := electra-gui
@@ -10,17 +18,24 @@ SRC     := $(wildcard src/*.c)
 OBJ     := $(SRC:src/%.c=build/%.o)
 UNAME_S := $(shell uname -s)
 
-CFLAGS  += -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -MMD -MP
+WARN    := -Wall -Wextra -Wno-unused-parameter
+CFLAGS  += -std=gnu11 -O2 $(WARN) -MMD -MP
+FFLIBS  := -lavformat -lavcodec -lavutil -lswscale -lswresample
 
 ifeq ($(UNAME_S),Darwin)
-    BREW    := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
-    CFLAGS  += -I$(BREW)/include
-    LDFLAGS += -L$(BREW)/lib
-    LDLIBS  += -lraylib -lmupdf -framework Cocoa -framework IOKit -framework OpenGL -framework CoreVideo
+    BREW     := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
+    INCLUDES := -I$(BREW)/include
+    LDFLAGS  += -L$(BREW)/lib
+    LDLIBS   += -lraylib -lmupdf $(FFLIBS) -framework Cocoa -framework IOKit -framework OpenGL -framework CoreVideo
 else
-    CFLAGS  += $(shell pkg-config --cflags raylib 2>/dev/null)
-    LDLIBS  += $(shell pkg-config --libs raylib 2>/dev/null || echo -lraylib) -lmupdf -lmupdf-third -lm -lpthread -ldl
+    INCLUDES := $(shell pkg-config --cflags raylib libavformat 2>/dev/null)
+    LDLIBS   += $(shell pkg-config --libs raylib 2>/dev/null || echo -lraylib) -lmupdf -lmupdf-third $(FFLIBS) -lm -lpthread -ldl
 endif
+CFLAGS += $(INCLUDES)
+
+SAN_asan := -fsanitize=address,undefined -fno-sanitize-recover=undefined
+SAN_tsan := -fsanitize=thread
+SAN_ENV  := ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
 
 $(TARGET): $(OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -28,23 +43,90 @@ $(TARGET): $(OBJ)
 build/%.o: src/%.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-build:
-	mkdir -p build
+build build/asan build/tsan:
+	mkdir -p $@
 
 run: $(TARGET)
 	./$(TARGET)
-
-test: | build
-	$(CC) $(CFLAGS) -o build/test_core tests/test_core.c src/links.c src/runner.c
-	./build/test_core $(CURDIR)/tests/fake_electra.sh
 
 install: $(TARGET)
 	mkdir -p $(HOME)/.local/bin
 	ln -sfn $(CURDIR)/$(TARGET) $(HOME)/.local/bin/$(TARGET)
 
-clean:
-	rm -rf build $(TARGET)
+# ---------------------------------------------------------------- sanitizer builds of the app
 
-.PHONY: run test install clean
+define san_app
+build/$(1)/%.o: src/%.c | build/$(1)
+	$$(CC) -std=gnu11 -g -O1 -fno-omit-frame-pointer $$(WARN) $$(INCLUDES) $$(SAN_$(1)) -MMD -MP -c -o $$@ $$<
+$(TARGET)-$(1): $$(SRC:src/%.c=build/$(1)/%.o)
+	$$(CC) $$(LDFLAGS) $$(SAN_$(1)) -o $$@ $$^ $$(LDLIBS)
+-include $$(SRC:src/%.c=build/$(1)/%.d)
+endef
+$(eval $(call san_app,asan))
+$(eval $(call san_app,tsan))
+
+# ---------------------------------------------------------------- unit tests
+
+TEST_CFLAGS := -std=gnu11 -g -O1 -fno-omit-frame-pointer $(WARN) $(INCLUDES)
+CORE_SRC    := tests/test_core.c src/links.c src/runner.c src/script.c
+VDEC_SRC    := tests/test_vdec.c src/vdec.c
+TEST_VIDEO  := build/test_video.mp4
+
+define unit_tests
+build/test_core$(1): $(CORE_SRC) $(wildcard src/*.h) | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(CORE_SRC) $$(LDFLAGS)
+build/test_vdec$(1): $(VDEC_SRC) src/vdec.h | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(VDEC_SRC) $$(LDFLAGS) $$(FFLIBS)
+endef
+$(eval $(call unit_tests,,))
+$(eval $(call unit_tests,_asan,$(SAN_asan)))
+$(eval $(call unit_tests,_tsan,$(SAN_tsan)))
+
+$(TEST_VIDEO): | build
+	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \
+	    -t 4 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest $@
+
+test: build/test_core build/test_vdec $(TEST_VIDEO)
+	./build/test_core $(CURDIR)/tests/fake_electra.sh
+	./build/test_vdec $(TEST_VIDEO)
+
+test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO)
+	$(SAN_ENV) ./build/test_core_asan $(CURDIR)/tests/fake_electra.sh
+	$(SAN_ENV) ./build/test_vdec_asan $(TEST_VIDEO)
+
+test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO)
+	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
+	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO)
+
+test-all: test test-asan test-tsan
+
+# ---------------------------------------------------------------- end-to-end GUI tests
+
+FIXTURES := build/fixtures/.stamp
+
+$(FIXTURES): tests/make_fixtures.sh | build
+	tests/make_fixtures.sh $(CURDIR)/build/fixtures
+	touch $@
+
+# The app runs inside build/fixtures with its own config dir, so your settings are untouched
+define gui_test
+	cd build/fixtures && rm -rf out config && $(SAN_ENV) XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
+	    $(CURDIR)/$(1) --script $(CURDIR)/tests/gui_smoke.ectl
+	@echo "screenshots: build/fixtures/shot_*.png"
+endef
+
+test-gui: $(TARGET) $(FIXTURES)
+	$(call gui_test,$(TARGET))
+
+test-gui-asan: $(TARGET)-asan $(FIXTURES)
+	$(call gui_test,$(TARGET)-asan)
+
+test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
+	$(call gui_test,$(TARGET)-tsan)
+
+clean:
+	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
+
+.PHONY: run install test test-asan test-tsan test-all test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

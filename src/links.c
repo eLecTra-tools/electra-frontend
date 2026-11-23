@@ -109,7 +109,10 @@ void parse_link(const char *uri, const char *doc_path, LinkTarget *t) {
         if (frag && strncmp(frag, "#t=", 3) == 0) t->seconds = parse_time(frag + 3);
     } else if (ends_with_ci(t->path, ".pdf")) {
         t->kind = LK_PDF;
-        if (frag && strncmp(frag, "#page=", 6) == 0) t->page = atoi(frag + 6) - 1;
+        // hyperref may turn "#page=N" into a named destination: "#nameddest=page%3DN" (decoded above)
+        const char *f = frag ? frag + 1 : "";
+        if (strncmp(f, "nameddest=", 10) == 0) f += 10;
+        if (strncmp(f, "page=", 5) == 0) t->page = atoi(f + 5) - 1;
     }
 }
 

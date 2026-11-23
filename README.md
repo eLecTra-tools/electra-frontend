@@ -1,0 +1,52 @@
+# eLecTra GUI
+
+Native viewer and front-end for the `electra` lecture-transcription pipeline (C, raylib, MuPDF, FFmpeg).
+
+- **Library**: lecture PDFs in tabs; slide badges open the deck at the right page, video badges play the
+  recording in a built-in player tab at the right moment.
+- **New transcription**: runs `electra` in the background with live per-video progress and the log.
+- **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
+
+```sh
+brew install raylib mupdf ffmpeg
+make && ./electra-gui [file.pdf | video | folder]
+make install            # symlink into ~/.local/bin
+```
+
+## Scripting
+
+Every operation can be driven by a line-based command language; each command gets a one-line JSON reply.
+
+```sh
+./electra-gui --script test.ectl            # run a script, then quit (exit 1 if an `expect` failed)
+./electra-gui --listen                      # accept commands on /tmp/electra-gui-<uid>.sock
+./electra-gui --send state                  # ...and talk to it from another terminal (or an LLM agent)
+printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
+```
+
+`help` lists all commands. The useful ones for inspecting the app:
+
+| command | |
+|---|---|
+| `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `job.state`, `tooltip`, ...) |
+| `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
+| `click <label>`, `move`, `drag`, `scroll`, `key`, `type` | synthetic input through the real UI code |
+| `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
+| `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations, a widget, or the electra run |
+| `screenshot <png>` | what is on screen |
+| `expect <key> <op> <value>` | assertion (`== != < <= > >= ~`) |
+
+Labels may be prefixed with a widget kind to disambiguate: `click button:Open`, `click "field:Course"`.
+
+## Tests
+
+```sh
+make test               # unit tests: links, runner, script language, video decoder
+make test-asan          # ...under AddressSanitizer + UBSan
+make test-tsan          # ...under ThreadSanitizer
+make test-gui           # end-to-end: tests/gui_smoke.ectl against generated fixtures (needs a display)
+make test-gui-asan      # end-to-end with a sanitized build of the whole app
+make test-gui-tsan
+```
+
+The GUI tests run in `build/fixtures` with their own config dir, and leave screenshots there.

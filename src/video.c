@@ -1,0 +1,194 @@
+// video.c - Video playback on top of vdec: raylib texture, audio output and A/V clock
+#include "video.h"
+#include "vdec.h"
+
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AUDIO_RATE 48000
+
+struct Video {
+    char path[2048];
+    char title[512];
+    VDec *dec;
+    Texture2D tex;
+    unsigned char *rgba;
+    double clock, last_t, duration;
+    bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
+    bool has_frame;
+    // ---- shared with the audio callback, protected by audio_lock
+    bool playing;
+    float volume;
+};
+
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static Video *audio_owner;   // the video whose samples feed the audio stream
+static AudioStream stream;
+static bool audio_ok;
+
+static void audio_callback(void *buffer, unsigned int frames) {
+    float *out = buffer;
+    int got = 0;
+    float vol = 1;
+    pthread_mutex_lock(&audio_lock);
+    if (audio_owner && audio_owner->playing) {
+        got = vdec_read_audio(audio_owner->dec, out, (int)frames);
+        vol = audio_owner->volume;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    for (int i = 0; i < got * 2; i++) out[i] *= vol;
+    memset(out + got * 2, 0, (frames - got) * 2 * sizeof(float));
+}
+
+void video_audio_init(void) {
+    InitAudioDevice();
+    if (!IsAudioDeviceReady()) return;
+    stream = LoadAudioStream(AUDIO_RATE, 32, 2);
+    SetAudioStreamCallback(stream, audio_callback);
+    PlayAudioStream(stream);
+    audio_ok = true;
+}
+
+void video_audio_shutdown(void) {
+    if (!audio_ok) return;
+    StopAudioStream(stream);
+    UnloadAudioStream(stream);
+    CloseAudioDevice();
+    audio_ok = false;
+}
+
+Video *video_open(const char *path, char *err, int errlen) {
+    VDec *dec = vdec_open(path, AUDIO_RATE, err, errlen);
+    if (!dec) return NULL;
+    Video *v = calloc(1, sizeof(*v));
+    v->dec = dec;
+    snprintf(v->path, sizeof(v->path), "%s", path);
+    const char *base = strrchr(path, '/');
+    snprintf(v->title, sizeof(v->title), "%s", base ? base + 1 : path);
+    char *dot = strrchr(v->title, '.');
+    if (dot && dot != v->title) *dot = '\0';
+    v->duration = vdec_duration(dec);
+    v->volume = 1.0f;
+    v->need_frame = true;
+    v->last_t = GetTime();
+
+    int w = vdec_width(dec), h = vdec_height(dec);
+    v->rgba = calloc((size_t)w * h, 4);
+    Image img = { .data = v->rgba, .width = w, .height = h, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    v->tex = LoadTextureFromImage(img);
+    SetTextureFilter(v->tex, TEXTURE_FILTER_BILINEAR);
+    return v;
+}
+
+void video_close(Video *v) {
+    if (!v) return;
+    pthread_mutex_lock(&audio_lock);
+    if (audio_owner == v) audio_owner = NULL;
+    pthread_mutex_unlock(&audio_lock);
+    vdec_close(v->dec);
+    UnloadTexture(v->tex);
+    free(v->rgba);
+    free(v);
+}
+
+void video_update(Video *v) {
+    double now = GetTime();
+    double dt = fmin(now - v->last_t, 0.25);
+    v->last_t = now;
+
+    pthread_mutex_lock(&audio_lock);
+    bool playing = v->playing;
+    bool audible = audio_ok && audio_owner == v && vdec_has_audio(v->dec);
+    pthread_mutex_unlock(&audio_lock);
+
+    // The clock runs on wall time and follows the audio device, so a starved
+    // audio buffer can never freeze video presentation.
+    if (playing && !v->need_frame) {
+        v->clock += dt;
+        double ac;
+        if (audible && vdec_audio_clock(v->dec, &ac)) {
+            double drift = ac - v->clock;
+            if (fabs(drift) > 0.3) v->clock = ac;
+            else v->clock += drift * 0.05;
+        }
+    }
+
+    double pts;
+    if (vdec_take_frame(v->dec, v->clock, v->need_frame, v->rgba, &pts)) {
+        UpdateTexture(v->tex, v->rgba);
+        v->has_frame = true;
+        if (v->need_frame) {
+            v->need_frame = false;
+            if (pts > v->clock) v->clock = pts;
+        }
+    }
+    if (playing && vdec_finished(v->dec)) {
+        video_pause(v);
+        if (v->duration > 0) v->clock = v->duration;
+    }
+}
+
+void video_draw(Video *v, Rectangle area) {
+    DrawRectangleRec(area, BLACK);
+    if (!v->has_frame) return;
+    float s = fminf(area.width / v->tex.width, area.height / v->tex.height);
+    float w = v->tex.width * s, h = v->tex.height * s;
+    Rectangle dst = { area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h };
+    DrawTexturePro(v->tex, (Rectangle){ 0, 0, (float)v->tex.width, (float)v->tex.height }, dst, (Vector2){ 0, 0 }, 0, WHITE);
+}
+
+const char *video_path(const Video *v) { return v->path; }
+const char *video_title(const Video *v) { return v->title; }
+int video_width(const Video *v) { return v->tex.width; }
+int video_height(const Video *v) { return v->tex.height; }
+double video_time(const Video *v) { return v->clock; }
+double video_duration(const Video *v) { return v->duration; }
+bool video_seeking(const Video *v) { return v->need_frame; }
+bool video_has_audio(const Video *v) { return vdec_has_audio(v->dec); }
+
+bool video_playing(const Video *v) {
+    pthread_mutex_lock(&audio_lock);
+    bool p = v->playing;
+    pthread_mutex_unlock(&audio_lock);
+    return p;
+}
+
+void video_play(Video *v) {
+    if (v->duration > 0 && v->clock >= v->duration - 0.05) video_seek(v, 0);   // replay from the start
+    pthread_mutex_lock(&audio_lock);
+    if (audio_owner && audio_owner != v) audio_owner->playing = false;
+    audio_owner = v;
+    v->playing = true;
+    pthread_mutex_unlock(&audio_lock);
+    v->last_t = GetTime();
+}
+
+void video_pause(Video *v) {
+    pthread_mutex_lock(&audio_lock);
+    v->playing = false;
+    pthread_mutex_unlock(&audio_lock);
+}
+
+void video_seek(Video *v, double t) {
+    if (t < 0) t = 0;
+    if (v->duration > 0 && t > v->duration) t = v->duration;
+    vdec_seek(v->dec, t);
+    v->clock = t;
+    v->need_frame = true;
+}
+
+float video_volume(const Video *v) {
+    pthread_mutex_lock(&audio_lock);
+    float vol = v->volume;
+    pthread_mutex_unlock(&audio_lock);
+    return vol;
+}
+
+void video_set_volume(Video *v, float volume) {
+    pthread_mutex_lock(&audio_lock);
+    v->volume = volume < 0 ? 0 : (volume > 1 ? 1 : volume);
+    pthread_mutex_unlock(&audio_lock);
+}

@@ -1,0 +1,90 @@
+// app.h - Application state and operations shared by the UI (main.c) and scripting (commands.c)
+#ifndef ELECTRA_APP_H
+#define ELECTRA_APP_H
+
+#include "pdfview.h"
+#include "runner.h"
+#include "video.h"
+
+#include <stdbool.h>
+
+#define PATH_LEN 2048
+#define MAX_TABS 16
+#define MAX_LIB 512
+#define MAX_HIST 64
+#define SIDEBAR_W 248.0f
+
+enum { VIEW_LIBRARY, VIEW_NEW };
+enum { TAB_PDF, TAB_VIDEO };
+
+typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
+typedef struct { char path[PATH_LEN]; float scroll; double time; } HistEntry;
+typedef struct { int kind; PdfDoc *pdf; Video *video; } Tab;
+
+typedef struct {
+    int view;
+    float dpi;
+    bool sidebar_open;
+    float sidebar_w;         // animated towards SIDEBAR_W or 0
+    Rectangle main_rect;     // content area of the last frame
+
+    char library[PATH_LEN];
+    LibEntry lib[MAX_LIB];
+    int nlib;
+    float lib_scroll;
+
+    Tab tabs[MAX_TABS];
+    int ntabs, active;
+    HistEntry hist[MAX_HIST];
+    int nhist;
+
+    char course[256], slides[PATH_LEN], output[PATH_LEN], electra[1024];
+    char videos[RUN_MAX_VIDEOS][PATH_LEN];
+    int nvideos;
+    bool opt_force, opt_force_latex, opt_skip_latex, opt_sequential;
+    char form_error[256];
+    Rectangle slides_rect, output_rect;
+    float videos_scroll, cards_scroll, log_scroll;
+    bool log_follow;
+
+    Runner run;
+    bool was_running;
+
+    // video player chrome
+    double last_activity;
+    bool scrubbing;
+    double scrub_time;
+
+    char toast[512];
+    double toast_until;
+    bool toast_error;
+    char llm[64];
+    char window_title[600];
+} App;
+
+extern App A;
+
+void toast(bool error, const char *fmt, const char *arg);
+
+Tab *app_active_tab(void);
+const char *app_tab_title(const Tab *t);
+const char *app_tab_path(const Tab *t);
+
+void app_set_library(const char *path);
+void app_scan_library(void);
+void app_save_settings(void);
+bool app_open(const char *path, int page, double seconds, bool remember);   // PDF or video
+void app_close_tab(int i);
+void app_go_back(void);
+void app_follow_link(const char *uri, const char *doc_path);
+void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen);
+void app_add_video(const char *path);
+bool app_start_job(void);
+void app_set_sidebar(bool open);
+
+// commands.c: scripting entry points, called from the main loop
+void cmd_frame_begin(void);
+bool cmd_frame_end(void);   // before EndDrawing; returns true when the app should quit
+int cmd_exit_code(void);
+
+#endif

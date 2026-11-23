@@ -1,13 +1,16 @@
 // main.c - eLecTra GUI: transcription library viewer and front-end for the electra pipeline
 #include "raylib.h"
+#include "rlgl.h"
 
-#include "pdfview.h"
+#include "app.h"
+#include "control.h"
+#include "input.h"
 #include "links.h"
 #include "platform.h"
-#include "runner.h"
 #include "ui.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -17,61 +20,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SIDEBAR_W 248.0f
 #define STATUS_H 26.0f
 #define TABBAR_H 40.0f
 #define TOOLBAR_H 44.0f
-#define MAX_TABS 16
-#define MAX_LIB 512
-#define MAX_HIST 64
-#define PATH_LEN 2048
+#define CONTROLS_H 64.0f
 
-enum { VIEW_LIBRARY, VIEW_NEW };
 enum { TAG_LIBRARY, TAG_SLIDES, TAG_OUTPUT, TAG_VIDEOS, TAG_PDF };
 
-typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
-typedef struct { char path[PATH_LEN]; float scroll; } HistEntry;
-
-static struct {
-    int view;
-    float dpi;
-
-    char library[PATH_LEN];
-    LibEntry lib[MAX_LIB];
-    int nlib;
-    float lib_scroll;
-
-    PdfDoc *tabs[MAX_TABS];
-    int ntabs, active;
-    HistEntry hist[MAX_HIST];
-    int nhist;
-
-    char course[256], slides[PATH_LEN], output[PATH_LEN], electra[1024];
-    char videos[RUN_MAX_VIDEOS][PATH_LEN];
-    int nvideos;
-    bool opt_force, opt_force_latex, opt_skip_latex, opt_sequential;
-    char form_error[256];
-    Rectangle slides_rect, output_rect;
-    float videos_scroll, cards_scroll, log_scroll;
-    bool log_follow;
-
-    Runner run;
-    bool was_running;
-
-    char toast[512];
-    double toast_until;
-    bool toast_error;
-    char llm[64];
-} A;
+App A;
+static bool hide_cursor;   // set while drawing when the video controls are hidden
 
 /* ================================================================ helpers */
 
 static Rectangle inset(Rectangle r, float d) { return (Rectangle){ r.x + d, r.y + d, r.width - 2 * d, r.height - 2 * d }; }
-
-static bool mod_down(void) {
-    return IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER) ||
-           IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
-}
 
 static void strip_slash(char *p) {
     size_t n = strlen(p);
@@ -93,6 +54,8 @@ static void make_abs(const char *in, char *out, int outlen) {
     else if (in[0] == '/' || !getcwd(cwd, sizeof(cwd))) snprintf(out, outlen, "%s", in);
     else snprintf(out, outlen, "%s/%s", cwd, in);
     strip_slash(out);
+    char real[PATH_MAX];
+    if (realpath(out, real)) snprintf(out, outlen, "%s", real);   // canonical, so a file is never opened twice
 }
 
 static const char *base_name(const char *p) {
@@ -101,12 +64,12 @@ static const char *base_name(const char *p) {
 }
 
 static void fmt_clock(double s, char *out, int outlen) {
-    int t = (int)s;
+    int t = s > 0 ? (int)s : 0;
     if (t >= 3600) snprintf(out, outlen, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
     else snprintf(out, outlen, "%02d:%02d", t / 60, t % 60);
 }
 
-static void toast(bool error, const char *fmt, const char *arg) {
+void toast(bool error, const char *fmt, const char *arg) {
     snprintf(A.toast, sizeof(A.toast), fmt, arg ? arg : "");
     A.toast_until = GetTime() + (error ? 5.0 : 3.5);
     A.toast_error = error;
@@ -131,7 +94,7 @@ static void config_file(char *out, int outlen, const char *name) {
     snprintf(out, outlen, "%s/%s", dir, name);
 }
 
-static void save_settings(void) {
+void app_save_settings(void) {
     char dir[PATH_LEN], path[PATH_LEN], parent[PATH_LEN];
     plat_config_dir(dir, sizeof(dir));
     snprintf(parent, sizeof(parent), "%s", dir);
@@ -146,13 +109,14 @@ static void save_settings(void) {
     if (!f) return;
     fprintf(f, "# eLecTra GUI settings\n");
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
-    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\n",
-            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential);
+    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\n",
+            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open);
     fclose(f);
 }
 
 static void load_settings(void) {
     snprintf(A.electra, sizeof(A.electra), "electra");
+    A.sidebar_open = true;
     char path[PATH_LEN], line[PATH_LEN + 64];
     config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "r");
@@ -172,9 +136,11 @@ static void load_settings(void) {
             else if (!strcmp(k, "force_latex")) A.opt_force_latex = atoi(v);
             else if (!strcmp(k, "skip_latex")) A.opt_skip_latex = atoi(v);
             else if (!strcmp(k, "sequential")) A.opt_sequential = atoi(v);
+            else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
         }
         fclose(f);
     }
+    A.sidebar_w = A.sidebar_open ? SIDEBAR_W : 0;
 
     // Show which LLM CLI electra is configured with
     snprintf(A.llm, sizeof(A.llm), "not configured");
@@ -197,7 +163,7 @@ static int cmp_lib(const void *a, const void *b) {
     return strcasecmp(((const LibEntry *)a)->name, ((const LibEntry *)b)->name);
 }
 
-static void scan_library(void) {
+void app_scan_library(void) {
     A.nlib = 0;
     if (!A.library[0]) return;
     DIR *dir = opendir(A.library);
@@ -214,11 +180,11 @@ static void scan_library(void) {
     qsort(A.lib, A.nlib, sizeof(LibEntry), cmp_lib);
 }
 
-static void set_library(const char *path) {
+void app_set_library(const char *path) {
     make_abs(path, A.library, sizeof(A.library));
     A.lib_scroll = 0;
-    scan_library();
-    save_settings();
+    app_scan_library();
+    app_save_settings();
 }
 
 static bool in_library(const char *path) {
@@ -226,71 +192,114 @@ static bool in_library(const char *path) {
     return false;
 }
 
-/* ================================================================ documents */
+/* ================================================================ tabs */
 
-static PdfDoc *active_doc(void) { return A.ntabs ? A.tabs[A.active] : NULL; }
+Tab *app_active_tab(void) { return A.ntabs ? &A.tabs[A.active] : NULL; }
 
-static void push_history(const char *path, float scroll) {
+const char *app_tab_title(const Tab *t) { return t->kind == TAB_PDF ? pdf_title(t->pdf) : video_title(t->video); }
+const char *app_tab_path(const Tab *t) { return t->kind == TAB_PDF ? pdf_path(t->pdf) : video_path(t->video); }
+
+static void remember_position(void) {
+    Tab *t = app_active_tab();
+    if (!t) return;
     if (A.nhist == MAX_HIST) {
         memmove(&A.hist[0], &A.hist[1], sizeof(HistEntry) * (MAX_HIST - 1));
         A.nhist--;
     }
-    snprintf(A.hist[A.nhist].path, PATH_LEN, "%s", path);
-    A.hist[A.nhist].scroll = scroll;
-    A.nhist++;
+    HistEntry *h = &A.hist[A.nhist++];
+    snprintf(h->path, PATH_LEN, "%s", app_tab_path(t));
+    h->scroll = t->kind == TAB_PDF ? pdf_scroll(t->pdf) : 0;
+    h->time = t->kind == TAB_VIDEO ? video_time(t->video) : -1;
 }
 
-static PdfDoc *open_doc(const char *path, int page, bool remember) {
-    PdfDoc *cur = active_doc();
-    if (remember && cur) push_history(pdf_path(cur), pdf_scroll(cur));
+static void push_history_at(const char *path, float scroll) {
+    if (A.nhist == MAX_HIST) {
+        memmove(&A.hist[0], &A.hist[1], sizeof(HistEntry) * (MAX_HIST - 1));
+        A.nhist--;
+    }
+    HistEntry *h = &A.hist[A.nhist++];
+    snprintf(h->path, PATH_LEN, "%s", path);
+    h->scroll = scroll;
+    h->time = -1;
+}
+
+static int find_tab(const char *path) {
+    for (int i = 0; i < A.ntabs; i++) if (!strcmp(app_tab_path(&A.tabs[i]), path)) return i;
+    return -1;
+}
+
+// Opens path (PDF or video) in a tab, jumping to page / seeking to seconds when >= 0
+bool app_open(const char *path, int page, double seconds, bool remember) {
+    if (remember) remember_position();
     A.view = VIEW_LIBRARY;
+    bool is_video = is_video_file(path);
 
-    for (int i = 0; i < A.ntabs; i++) {
-        if (!strcmp(pdf_path(A.tabs[i]), path)) {
-            A.active = i;
-            if (page >= 0) pdf_goto_page(A.tabs[i], page);
-            return A.tabs[i];
+    int i = find_tab(path);
+    if (i < 0) {
+        if (A.ntabs == MAX_TABS) {
+            toast(true, "Too many open tabs; close one first", NULL);
+            return false;
         }
+        char err[512];
+        Tab t = { .kind = is_video ? TAB_VIDEO : TAB_PDF };
+        if (is_video) t.video = video_open(path, err, sizeof(err));
+        else t.pdf = pdf_open(path, err, sizeof(err));
+        if (!t.video && !t.pdf) {
+            char msg[1024];
+            snprintf(msg, sizeof(msg), "Cannot open %s: %s", base_name(path), err);
+            toast(true, "%s", msg);
+            if (remember && A.nhist) A.nhist--;
+            return false;
+        }
+        i = A.ntabs ? A.active + 1 : 0;
+        memmove(&A.tabs[i + 1], &A.tabs[i], sizeof(Tab) * (A.ntabs - i));
+        A.tabs[i] = t;
+        A.ntabs++;
     }
-    if (A.ntabs == MAX_TABS) {
-        toast(true, "Too many open tabs; close one first", NULL);
-        return NULL;
+    A.active = i;
+    Tab *t = &A.tabs[i];
+    if (t->kind == TAB_PDF && page >= 0) pdf_goto_page(t->pdf, page);
+    if (t->kind == TAB_VIDEO) {
+        if (seconds >= 0) video_seek(t->video, seconds);
+        if (seconds >= 0 || !video_playing(t->video)) video_play(t->video);
+        A.last_activity = GetTime();
     }
-    char err[512];
-    PdfDoc *d = pdf_open(path, err, sizeof(err));
-    if (!d) {
-        char msg[1024];
-        snprintf(msg, sizeof(msg), "Cannot open %s: %s", base_name(path), err);
-        toast(true, "%s", msg);
-        return NULL;
-    }
-    int at = A.ntabs ? A.active + 1 : 0;
-    memmove(&A.tabs[at + 1], &A.tabs[at], sizeof(PdfDoc *) * (A.ntabs - at));
-    A.tabs[at] = d;
-    A.ntabs++;
-    A.active = at;
-    if (page >= 0) pdf_goto_page(d, page);
-    return d;
+    return true;
 }
 
-static void close_tab(int i) {
-    pdf_close(A.tabs[i]);
-    memmove(&A.tabs[i], &A.tabs[i + 1], sizeof(PdfDoc *) * (A.ntabs - i - 1));
+void app_close_tab(int i) {
+    if (i < 0 || i >= A.ntabs) return;
+    Tab *t = &A.tabs[i];
+    if (t->kind == TAB_PDF) pdf_close(t->pdf);
+    else video_close(t->video);
+    memmove(&A.tabs[i], &A.tabs[i + 1], sizeof(Tab) * (A.ntabs - i - 1));
     A.ntabs--;
     if (A.active >= A.ntabs) A.active = A.ntabs - 1;
     if (A.active < 0) A.active = 0;
 }
 
-static void go_back(void) {
+void app_go_back(void) {
     if (A.nhist == 0) return;
     HistEntry h = A.hist[--A.nhist];
-    PdfDoc *d = open_doc(h.path, -1, false);
-    if (d) pdf_set_scroll(d, h.scroll);
+    if (!app_open(h.path, -1, -1, false)) return;
+    Tab *t = app_active_tab();
+    if (t->kind == TAB_PDF) pdf_set_scroll(t->pdf, h.scroll);
+    else if (h.time >= 0) video_seek(t->video, h.time);
+}
+
+static void set_active(int i) {
+    if (i == A.active || i < 0 || i >= A.ntabs) return;
+    A.active = i;
+}
+
+void app_set_sidebar(bool open) {
+    A.sidebar_open = open;
+    app_save_settings();
 }
 
 /* ================================================================ links */
 
-static void describe_link(const char *uri, const char *doc_path, char *out, int outlen) {
+void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen) {
     LinkTarget t;
     char when[32];
     parse_link(uri, doc_path, &t);
@@ -308,22 +317,17 @@ static void describe_link(const char *uri, const char *doc_path, char *out, int 
     }
 }
 
-static void follow_link(const char *uri, const char *doc_path) {
+void app_follow_link(const char *uri, const char *doc_path) {
     LinkTarget t;
-    char msg[512];
     parse_link(uri, doc_path, &t);
     switch (t.kind) {
     case LK_VIDEO:
-        if (access(t.path, R_OK) != 0) {
-            toast(true, "Recording not found: %s", base_name(t.path));
-            break;
-        }
-        plat_play_video(t.path, t.seconds, msg, sizeof(msg));
-        toast(false, "%s", msg);
+        if (access(t.path, R_OK) != 0) toast(true, "Recording not found: %s", base_name(t.path));
+        else app_open(t.path, -1, t.seconds, true);
         break;
     case LK_PDF:
         if (access(t.path, R_OK) != 0) toast(true, "Slides not found: %s", base_name(t.path));
-        else open_doc(t.path, t.page, true);
+        else app_open(t.path, t.page, -1, true);
         break;
     default:
         plat_open(t.path);
@@ -387,13 +391,14 @@ static void command_preview(char *out, size_t outlen) {
     for (int i = 0; i < n; i++) append_quoted(out, outlen, args[i]);
 }
 
-static void start_job(void) {
+bool app_start_job(void) {
     A.form_error[0] = '\0';
     trim(A.course);
-    if (!A.course[0]) snprintf(A.form_error, sizeof(A.form_error), "Enter the course name.");
+    if (A.run.running) snprintf(A.form_error, sizeof(A.form_error), "A transcription is already running.");
+    else if (!A.course[0]) snprintf(A.form_error, sizeof(A.form_error), "Enter the course name.");
     else if (A.nvideos == 0) snprintf(A.form_error, sizeof(A.form_error), "Add at least one lecture video.");
     else if (!A.output[0]) snprintf(A.form_error, sizeof(A.form_error), "Choose an output folder.");
-    if (A.form_error[0]) return;
+    if (A.form_error[0]) return false;
 
     const char *args[RUN_MAX_VIDEOS + 16];
     int n = build_args(args);
@@ -402,11 +407,12 @@ static void start_job(void) {
     char err[512];
     if (!runner_start(&A.run, A.electra, args, n, vids, A.nvideos, job_out, err, sizeof(err))) {
         snprintf(A.form_error, sizeof(A.form_error), "%s", err);
-        return;
+        return false;
     }
     A.log_follow = true;
     A.cards_scroll = 0;
-    save_settings();
+    app_save_settings();
+    return true;
 }
 
 static void on_job_finished(void) {
@@ -417,11 +423,11 @@ static void on_job_finished(void) {
 
     char lib[PATH_LEN];
     make_abs(A.library[0] ? A.library : A.run.out_dir, lib, sizeof(lib));
-    if (!A.library[0]) set_library(A.run.out_dir);
-    else if (!strcmp(lib, A.run.out_dir)) scan_library();
+    if (!A.library[0]) app_set_library(A.run.out_dir);
+    else if (!strcmp(lib, A.run.out_dir)) app_scan_library();
 }
 
-static void add_video(const char *path) {
+void app_add_video(const char *path) {
     if (A.nvideos >= RUN_MAX_VIDEOS) return;
     char abs[PATH_LEN];
     make_abs(path, abs, sizeof(abs));
@@ -440,11 +446,11 @@ static void handle_dialog_result(void) {
         if (!line[0]) continue;
         strip_slash(line);
         switch (tag) {
-        case TAG_LIBRARY: set_library(line); break;
+        case TAG_LIBRARY: app_set_library(line); break;
         case TAG_SLIDES: snprintf(A.slides, sizeof(A.slides), "%s", line); break;
         case TAG_OUTPUT: snprintf(A.output, sizeof(A.output), "%s", line); break;
-        case TAG_VIDEOS: add_video(line); break;
-        case TAG_PDF: open_doc(line, -1, true); break;
+        case TAG_VIDEOS: app_add_video(line); break;
+        case TAG_PDF: app_open(line, -1, -1, true); break;
         }
     }
 }
@@ -452,36 +458,49 @@ static void handle_dialog_result(void) {
 static void handle_drops(void) {
     if (!IsFileDropped()) return;
     FilePathList files = LoadDroppedFiles();
-    Vector2 m = GetMousePosition();
+    Vector2 m = inp_mouse();
     for (unsigned i = 0; i < files.count; i++) {
         const char *p = files.paths[i];
         if (DirectoryExists(p)) {
             if (A.view == VIEW_NEW && CheckCollisionPointRec(m, A.slides_rect)) snprintf(A.slides, sizeof(A.slides), "%s", p);
             else if (A.view == VIEW_NEW && CheckCollisionPointRec(m, A.output_rect)) snprintf(A.output, sizeof(A.output), "%s", p);
-            else if (A.view == VIEW_LIBRARY) set_library(p);
+            else if (A.view == VIEW_LIBRARY) app_set_library(p);
             else toast(false, "Drop folders onto the Slides or Output field", NULL);
         } else if (is_video_file(p)) {
-            add_video(p);
-            A.view = VIEW_NEW;
+            if (A.view == VIEW_NEW) app_add_video(p);   // queue for transcription
+            else app_open(p, -1, -1, true);             // watch it
         } else if (ends_with_ci(p, ".pdf")) {
-            open_doc(p, -1, true);
+            app_open(p, -1, -1, true);
         }
     }
     UnloadDroppedFiles(files);
 }
 
 static void handle_shortcuts(void) {
-    if (ui_text_focused() || !mod_down()) {
-        if (!ui_text_focused() && A.view == VIEW_LIBRARY && IsKeyPressed(KEY_BACKSPACE)) go_back();
-        return;
+    bool text = ui_text_focused();
+    Tab *t = app_active_tab();
+    if (!text && !inp_mod() && A.view == VIEW_LIBRARY) {
+        if (inp_key_pressed(KEY_BACKSPACE)) app_go_back();
+        if (t && t->kind == TAB_VIDEO) {
+            Video *v = t->video;
+            double step = inp_key_down(KEY_LEFT_SHIFT) ? 30 : 5;
+            if (inp_key_pressed(KEY_SPACE) || inp_key_pressed(KEY_K)) video_playing(v) ? video_pause(v) : video_play(v);
+            if (inp_key_pressed(KEY_LEFT) || inp_key_pressed(KEY_J)) video_seek(v, video_time(v) - step);
+            if (inp_key_pressed(KEY_RIGHT) || inp_key_pressed(KEY_L)) video_seek(v, video_time(v) + step);
+            if (inp_key_pressed(KEY_UP)) video_set_volume(v, video_volume(v) + 0.1f);
+            if (inp_key_pressed(KEY_DOWN)) video_set_volume(v, video_volume(v) - 0.1f);
+        }
     }
-    if (IsKeyPressed(KEY_ONE)) A.view = VIEW_LIBRARY;
-    if (IsKeyPressed(KEY_TWO)) A.view = VIEW_NEW;
-    if (IsKeyPressed(KEY_O)) plat_dialog_open(DLG_PDF, "Open a PDF", TAG_PDF);
+    if (text || !inp_mod()) return;
+    // Cmd+\ or Cmd+Alt+S (like Preview) toggles the sidebar
+    if (inp_key_pressed(KEY_BACKSLASH) || (inp_key_down(KEY_LEFT_ALT) && inp_key_pressed(KEY_S))) app_set_sidebar(!A.sidebar_open);
+    if (inp_key_pressed(KEY_ONE)) A.view = VIEW_LIBRARY;
+    if (inp_key_pressed(KEY_TWO)) A.view = VIEW_NEW;
+    if (inp_key_pressed(KEY_O)) plat_dialog_open(DLG_PDF, "Open a PDF", TAG_PDF);
     if (A.view != VIEW_LIBRARY) return;
-    if (IsKeyPressed(KEY_W) && A.ntabs) close_tab(A.active);
-    if (IsKeyPressed(KEY_LEFT_BRACKET)) go_back();
-    if (IsKeyPressed(KEY_TAB) && A.ntabs) A.active = (A.active + 1) % A.ntabs;
+    if (inp_key_pressed(KEY_W) && A.ntabs) app_close_tab(A.active);
+    if (inp_key_pressed(KEY_LEFT_BRACKET)) app_go_back();
+    if (inp_key_pressed(KEY_TAB) && A.ntabs) set_active((A.active + 1) % A.ntabs);
 }
 
 /* ================================================================ sidebar */
@@ -492,7 +511,7 @@ static void nav_item(Rectangle r, const char *label, int icon, int view) {
     if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
     ui_icon(icon, (Rectangle){ r.x + 12, r.y + (r.height - 16) / 2, 16, 16 }, active ? T.accent : T.muted);
     ui_text_in(active ? F.bold : F.ui, label, (Rectangle){ r.x + 38, r.y, r.width - 70, r.height }, 0, active ? T.text : T.muted);
-    if (ui_clicked(r)) A.view = view;
+    if (ui_clicked(r, label)) A.view = view;
 }
 
 static void draw_sidebar(Rectangle r) {
@@ -504,6 +523,8 @@ static void draw_sidebar(Rectangle r) {
     ui_icon(ICON_SPARK, inset(logo, 7), WHITE);
     ui_text(F.title, "eLecTra", logo.x + 44, logo.y - 1, T.text);
     ui_text(F.small, "Lecture notes studio", logo.x + 44, logo.y + 21, T.muted);
+    if (ui_icon_button((Rectangle){ r.x + r.width - 40, r.y + 20, 28, 28 }, ICON_SIDEBAR, "Hide sidebar (Cmd+\\)", true))
+        app_set_sidebar(false);
 
     float y = r.y + 70;
     nav_item((Rectangle){ r.x + 10, y, r.width - 20, 34 }, "Library", ICON_LIBRARY, VIEW_LIBRARY);
@@ -516,7 +537,7 @@ static void draw_sidebar(Rectangle r) {
     DrawRectangleRec((Rectangle){ r.x + 18, y, r.width - 36, 1 }, T.border);
     y += 14;
     ui_text(F.small, "LIBRARY", r.x + 20, y + 6, T.faint);
-    if (ui_icon_button((Rectangle){ r.x + r.width - 74, y, 28, 28 }, ICON_REFRESH, "Refresh", A.library[0] != 0)) scan_library();
+    if (ui_icon_button((Rectangle){ r.x + r.width - 74, y, 28, 28 }, ICON_REFRESH, "Refresh", A.library[0] != 0)) app_scan_library();
     if (ui_icon_button((Rectangle){ r.x + r.width - 44, y, 28, 28 }, ICON_FOLDER, "Choose library folder", !plat_dialog_busy()))
         plat_dialog_open(DLG_FOLDER, "Choose the folder with your lecture PDFs", TAG_LIBRARY);
     y += 30;
@@ -535,16 +556,16 @@ static void draw_sidebar(Rectangle r) {
 
     const float item_h = 32;
     float content = A.nlib * (item_h + 2);
-    if (ui_hover(list)) A.lib_scroll -= GetMouseWheelMove() * 32;
+    if (ui_hover(list)) A.lib_scroll -= inp_wheel() * 32;
     A.lib_scroll = fmaxf(0, fminf(A.lib_scroll, content - list.height));
     if (content <= list.height) A.lib_scroll = 0;
 
-    PdfDoc *cur = active_doc();
-    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    Tab *cur = app_active_tab();
+    BeginScissorMode((int)fmaxf(0, list.x), (int)list.y, (int)(list.width + fminf(0, list.x)), (int)list.height);
     for (int i = 0; i < A.nlib; i++) {
         Rectangle it = { r.x + 10, list.y + i * (item_h + 2) - A.lib_scroll, r.width - 20, item_h };
         if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
-        bool open = cur && !strcmp(pdf_path(cur), A.lib[i].path) && A.view == VIEW_LIBRARY;
+        bool open = cur && !strcmp(app_tab_path(cur), A.lib[i].path) && A.view == VIEW_LIBRARY;
         bool hover = ui_hover(it) && ui_hover(list);
         if (open) DrawRectangleRounded(it, 0.25f, 8, T.accent_soft);
         else if (hover) DrawRectangleRounded(it, 0.25f, 8, T.surface);
@@ -554,7 +575,8 @@ static void draw_sidebar(Rectangle r) {
         }
         ui_icon(ICON_DOC, (Rectangle){ it.x + 10, it.y + 8, 16, 16 }, open ? T.accent_hi : T.muted);
         ui_text_in(F.ui, A.lib[i].name, (Rectangle){ it.x + 34, it.y, it.width - 42, it.height }, 0, open ? T.text : T.muted);
-        if (hover && ui_clicked(it)) open_doc(A.lib[i].path, -1, false);
+        bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+        if (ui_clicked(it, visible ? A.lib[i].name : NULL) && ui_hover(list)) app_open(A.lib[i].path, -1, -1, false);
     }
     EndScissorMode();
 }
@@ -577,57 +599,108 @@ static void draw_tabs(Rectangle r) {
         if (active) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, T.accent);
         if (hover) {
             ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
-            ui_tooltip(pdf_path(A.tabs[i]));
-            if (IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE)) close_idx = i;
+            ui_tooltip(app_tab_path(&A.tabs[i]));
+            if (inp_pressed(MOUSE_BUTTON_MIDDLE)) close_idx = i;
         }
-        bool notes = in_library(pdf_path(A.tabs[i]));
-        ui_icon(notes ? ICON_DOC : ICON_SLIDES, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 },
-                active ? (notes ? T.accent : T.teal) : T.muted);
-        ui_text_in(active ? F.bold : F.ui, pdf_title(A.tabs[i]), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
+        int icon = ICON_DOC;
+        Color ic = T.accent;
+        if (A.tabs[i].kind == TAB_VIDEO) { icon = ICON_VIDEO; ic = T.teal; }
+        else if (!in_library(app_tab_path(&A.tabs[i]))) { icon = ICON_SLIDES; ic = T.teal; }
+        ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
+        ui_text_in(active ? F.bold : F.ui, app_tab_title(&A.tabs[i]), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
                    active ? T.text : T.muted);
-        if (ui_clicked(t)) A.active = i;
+        char name[600];
+        snprintf(name, sizeof(name), "tab:%s", app_tab_title(&A.tabs[i]));
+        if (ui_clicked(t, name)) set_active(i);
         if ((hover || active) &&
             ui_icon_button((Rectangle){ t.x + t.width - 26, t.y + (t.height - 22) / 2, 22, 22 }, ICON_X, "Close tab", true))
             close_idx = i;
     }
-    if (close_idx >= 0) close_tab(close_idx);
+    if (close_idx >= 0) app_close_tab(close_idx);
 }
 
-static void draw_toolbar(Rectangle r, PdfDoc *d) {
+// Left part shared by every toolbar: sidebar toggle (when hidden) and back
+static float toolbar_left(Rectangle r) {
+    float x = r.x + 10, cy = r.y + (r.height - 30) / 2;
+    if (!A.sidebar_open) {
+        if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true)) app_set_sidebar(true);
+        x += 34;
+    }
+    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_BACK, "Back (Cmd+[)", A.nhist > 0)) app_go_back();
+    x += 38;
+    DrawRectangleRec((Rectangle){ x, r.y + 12, 1, r.height - 24 }, T.border);
+    return x + 12;
+}
+
+static void toolbar_title(Rectangle r, const char *title, float left, float right) {
+    // in minimal mode the title sits in the middle, like Preview
+    if (A.sidebar_open) return;
+    if (right - left - 24 < 40) return;   // no room
+    float w = fminf(ui_measure(F.bold, title).x, right - left - 24);
+    float x = fmaxf(left + 12, fminf(r.x + (r.width - w) / 2, right - 12 - w));
+    ui_text_in(F.bold, title, (Rectangle){ x, r.y, w + 1, r.height }, 0, T.text);
+}
+
+static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     DrawRectangleRec(r, T.panel);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
     float cy = r.y + (r.height - 30) / 2;
     char buf[128];
 
-    if (ui_icon_button((Rectangle){ r.x + 10, cy, 30, 30 }, ICON_BACK, "Back (Cmd+[)", A.nhist > 0)) go_back();
-    DrawRectangleRec((Rectangle){ r.x + 48, r.y + 12, 1, r.height - 24 }, T.border);
+    float x = toolbar_left(r);
     snprintf(buf, sizeof(buf), "Page %d of %d", pdf_current_page(d) + 1, pdf_page_count(d));
-    ui_text_in(F.ui, buf, (Rectangle){ r.x + 60, r.y, 140, r.height }, 0, T.muted);
+    float pw = ui_measure(F.ui, buf).x;
+    ui_text_in(F.ui, buf, (Rectangle){ x, r.y, pw + 2, r.height }, 0, T.muted);
+    float left = x + pw;
 
-    float x = r.x + r.width - 10;
-    x -= 150;
-    if (ui_button((Rectangle){ x, cy, 150, 30 }, "Open externally", BTN_GHOST, ICON_EXTERNAL)) plat_open(pdf_path(d));
-    x -= 14;
-    DrawRectangleRec((Rectangle){ x, r.y + 12, 1, r.height - 24 }, T.border);
-    x -= 38;
-    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_FIT, "Fit width (0)", true)) pdf_fit_width(d);
-    if (pdf_is_fit_width(d)) DrawRectangleRec((Rectangle){ x + 9, cy + 28, 12, 2 }, T.accent);
-    x -= 34;
-    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_ZOOM_IN, "Zoom in (+)", true)) pdf_zoom_by(d, 1.15f);
-    x -= 54;
+    float rx = r.x + r.width - 10;
+    rx -= 150;
+    if (ui_button((Rectangle){ rx, cy, 150, 30 }, "Open externally", BTN_GHOST, ICON_EXTERNAL)) plat_open(pdf_path(d));
+    rx -= 14;
+    DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
+    rx -= 38;
+    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Fit width (0)", true)) pdf_fit_width(d);
+    if (pdf_is_fit_width(d)) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
+    rx -= 34;
+    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_IN, "Zoom in (+)", true)) pdf_zoom_by(d, 1.15f);
+    rx -= 54;
     snprintf(buf, sizeof(buf), "%d%%", (int)roundf(pdf_zoom(d) * 100));
-    ui_text_in(F.ui, buf, (Rectangle){ x, r.y, 54, r.height }, 1, T.text);
-    x -= 32;
-    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_ZOOM_OUT, "Zoom out (-)", true)) pdf_zoom_by(d, 1 / 1.15f);
+    ui_text_in(F.ui, buf, (Rectangle){ rx, r.y, 54, r.height }, 1, T.text);
+    rx -= 32;
+    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_OUT, "Zoom out (-)", true)) pdf_zoom_by(d, 1 / 1.15f);
+    toolbar_title(r, pdf_title(d), left, rx);
+}
+
+static void draw_video_toolbar(Rectangle r, Video *v) {
+    DrawRectangleRec(r, T.panel);
+    DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
+    float cy = r.y + (r.height - 30) / 2;
+    float left = toolbar_left(r);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%dx%d%s", video_width(v), video_height(v), video_has_audio(v) ? "" : "  -  no audio");
+    float w = ui_measure(F.ui, buf).x;
+    ui_text_in(F.ui, buf, (Rectangle){ left, r.y, w + 2, r.height }, 0, T.muted);
+    left += w;
+
+    float rx = r.x + r.width - 10 - 150;
+    if (ui_button((Rectangle){ rx, cy, 150, 30 }, "Open externally", BTN_GHOST, ICON_EXTERNAL)) {
+        char msg[512];
+        video_pause(v);
+        plat_play_video(video_path(v), video_time(v), msg, sizeof(msg));
+        toast(false, "%s", msg);
+    }
+    toolbar_title(r, video_title(v), left, rx);
 }
 
 static void draw_empty_state(Rectangle r) {
     DrawRectangleRec(r, T.page_bg);
+    if (!A.sidebar_open && ui_icon_button((Rectangle){ r.x + 10, r.y + 8, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true))
+        app_set_sidebar(true);
     float cx = r.x + r.width / 2, cy = r.y + r.height / 2 - 40;
     DrawCircleV((Vector2){ cx, cy - 20 }, 34, T.surface);
     ui_icon(ICON_DOC, (Rectangle){ cx - 18, cy - 38, 36, 36 }, T.muted);
     ui_text_in(F.title, "No document open", (Rectangle){ r.x, cy + 26, r.width, 28 }, 1, T.text);
-    ui_text_in(F.ui, "Pick a lecture from the library, or drop a PDF anywhere in this window.",
+    ui_text_in(F.ui, "Pick a lecture from the library, or drop a PDF or a video anywhere in this window.",
                (Rectangle){ r.x, cy + 58, r.width, 20 }, 1, T.muted);
     ui_text_in(F.small, "Slide and video badges inside the notes open the slides and the recording at the right moment.",
                (Rectangle){ r.x, cy + 80, r.width, 20 }, 1, T.faint);
@@ -640,28 +713,14 @@ static void draw_empty_state(Rectangle r) {
     }
 }
 
-static void draw_library_view(Rectangle r) {
-    PdfDoc *d = active_doc();
-    if (!d) {
-        draw_empty_state(r);
-        return;
-    }
-    draw_tabs((Rectangle){ r.x, r.y, r.width, TABBAR_H });
-    d = active_doc();   // a tab may have been closed
-    if (!d) {
-        draw_empty_state((Rectangle){ r.x, r.y + TABBAR_H, r.width, r.height - TABBAR_H });
-        return;
-    }
-    draw_toolbar((Rectangle){ r.x, r.y + TABBAR_H, r.width, TOOLBAR_H }, d);
-
-    Rectangle view = { r.x, r.y + TABBAR_H + TOOLBAR_H, r.width, r.height - TABBAR_H - TOOLBAR_H };
+static void draw_pdf(Rectangle view, PdfDoc *d) {
     PdfViewResult res = pdf_view(d, view, A.dpi, !plat_dialog_busy());
     char path[PATH_LEN];
     snprintf(path, sizeof(path), "%s", pdf_path(d));   // following a link may change tabs
-    if (res.jumped) push_history(path, res.prev_scroll);
+    if (res.jumped) push_history_at(path, res.prev_scroll);
     if (res.hover_uri) {
         char desc[1024];
-        describe_link(res.hover_uri, path, desc, sizeof(desc));
+        app_describe_link(res.hover_uri, path, desc, sizeof(desc));
         ui_tooltip(desc);
     } else if (res.hover_page >= 0) {
         char desc[64];
@@ -671,7 +730,104 @@ static void draw_library_view(Rectangle r) {
     if (res.clicked_uri) {
         char uri[4096];
         snprintf(uri, sizeof(uri), "%s", res.clicked_uri);
-        follow_link(uri, path);
+        app_follow_link(uri, path);
+    }
+}
+
+static void draw_video(Rectangle view, Video *v) {
+    video_draw(v, view);
+    Vector2 m = inp_mouse();
+    Vector2 delta = GetMouseDelta();
+    bool over = ui_hover(view);
+    if ((over && (delta.x != 0 || delta.y != 0)) || inp_pressed(MOUSE_BUTTON_LEFT)) A.last_activity = GetTime();
+
+    Rectangle bar = { view.x, view.y + view.height - CONTROLS_H, view.width, CONTROLS_H };
+    bool show = !video_playing(v) || A.scrubbing || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
+    if (!show && over) hide_cursor = true;   // like a video player: the pointer fades with the controls
+
+    if (video_seeking(v)) ui_spinner((Vector2){ view.x + view.width / 2, view.y + view.height / 2 }, 18, T.text);
+
+    // clicking the picture toggles playback
+    Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
+    if (ui_clicked(pic, "video:toggle")) {
+        video_playing(v) ? video_pause(v) : video_play(v);
+        A.last_activity = GetTime();
+    }
+    if (!show) return;
+
+    DrawRectangleGradientV((int)bar.x, (int)bar.y - 30, (int)bar.width, (int)bar.height + 30, BLANK, (Color){ 0, 0, 0, 200 });
+    bool playing = video_playing(v);
+    float cy = bar.y + bar.height - 36;
+    if (ui_icon_button((Rectangle){ bar.x + 14, cy, 30, 30 }, playing ? ICON_PAUSE : ICON_PLAY, playing ? "Pause (Space)" : "Play (Space)", true))
+        playing ? video_pause(v) : video_play(v);
+
+    double dur = video_duration(v), t = A.scrubbing ? A.scrub_time : video_time(v);
+    char cur[32], tot[32], label[80];
+    fmt_clock(t, cur, sizeof(cur));
+    fmt_clock(dur, tot, sizeof(tot));
+    snprintf(label, sizeof(label), "%s / %s", cur, tot);
+    ui_text_in(F.ui, label, (Rectangle){ bar.x + 54, cy, 160, 30 }, 0, WHITE);
+
+    char vol[32];
+    snprintf(vol, sizeof(vol), "Volume %d%%", (int)roundf(video_volume(v) * 100));
+    ui_text_in(F.small, vol, (Rectangle){ bar.x + bar.width - 120, cy, 106, 30 }, 2, (Color){ 255, 255, 255, 160 });
+
+    // seek bar
+    Rectangle track = { bar.x + 16, bar.y + 14, bar.width - 32, 4 };
+    Rectangle hit = { track.x, track.y - 8, track.width, track.height + 16 };
+    bool hover = ui_hover(hit);
+    char value[32];
+    snprintf(value, sizeof(value), "%.2f", t);
+    ui_register("slider", "Seek", value, hit, dur > 0);
+    if (dur > 0) {
+        if (hover && inp_pressed(MOUSE_BUTTON_LEFT)) A.scrubbing = true;
+        if (A.scrubbing) {
+            A.scrub_time = fmax(0, fmin(dur, (m.x - track.x) / track.width * dur));
+            if (!inp_down(MOUSE_BUTTON_LEFT)) {
+                video_seek(v, A.scrub_time);
+                A.scrubbing = false;
+            }
+        }
+        if (hover) {
+            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            char at[32];
+            fmt_clock(fmax(0, fmin(dur, (m.x - track.x) / track.width * dur)), at, sizeof(at));
+            ui_tooltip(at);
+        }
+        float grow = (hover || A.scrubbing) ? 2 : 0;
+        Rectangle tr = { track.x, track.y - grow / 2, track.width, track.height + grow };
+        DrawRectangleRounded(tr, 1.0f, 6, (Color){ 255, 255, 255, 60 });
+        float frac = (float)fmin(1, t / dur);
+        DrawRectangleRounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, 6, T.accent);
+        if (hover || A.scrubbing) DrawCircleV((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
+    }
+}
+
+static void draw_library_view(Rectangle r) {
+    if (!app_active_tab()) {
+        draw_empty_state(r);
+        return;
+    }
+    float y = r.y;
+    bool tabbar = A.sidebar_open || A.ntabs > 1;   // minimal mode hides a lone tab
+    if (tabbar) {
+        draw_tabs((Rectangle){ r.x, y, r.width, TABBAR_H });
+        y += TABBAR_H;
+    }
+    Tab *t = app_active_tab();   // a tab may have been closed
+    if (!t) {
+        draw_empty_state((Rectangle){ r.x, y, r.width, r.y + r.height - y });
+        return;
+    }
+    Rectangle tb = { r.x, y, r.width, TOOLBAR_H };
+    Rectangle view = { r.x, y + TOOLBAR_H, r.width, r.y + r.height - y - TOOLBAR_H };
+    if (t->kind == TAB_PDF) {
+        draw_pdf_toolbar(tb, t->pdf);
+        t = app_active_tab();
+        if (t && t->kind == TAB_PDF) draw_pdf(view, t->pdf);
+    } else {
+        draw_video_toolbar(tb, t->video);
+        draw_video(view, t->video);
     }
 }
 
@@ -692,7 +848,7 @@ static void draw_video_list(Rectangle box) {
     }
     const float ih = 28;
     float content = A.nvideos * ih + 8;
-    if (ui_hover(box)) A.videos_scroll -= GetMouseWheelMove() * 28;
+    if (ui_hover(box)) A.videos_scroll -= inp_wheel() * 28;
     A.videos_scroll = fmaxf(0, fminf(A.videos_scroll, content - box.height));
     if (content <= box.height) A.videos_scroll = 0;
 
@@ -739,14 +895,14 @@ static void draw_form(Rectangle c) {
     y = field_label("Slides folder (optional)", x, y);
     A.slides_rect = (Rectangle){ x, y, w - 40, 32 };
     ui_textfield(A.slides_rect, A.slides, sizeof(A.slides), "Folder with the course slide PDFs");
-    if (ui_button((Rectangle){ x + w - 32, y, 32, 32 }, "", BTN_SECONDARY, ICON_FOLDER) && !plat_dialog_busy())
+    if (ui_icon_button((Rectangle){ x + w - 32, y + 1, 30, 30 }, ICON_FOLDER, "Choose slides folder", !plat_dialog_busy()))
         plat_dialog_open(DLG_FOLDER, "Choose the folder with the course slides", TAG_SLIDES);
     y += 42;
 
     y = field_label("Output folder", x, y);
     A.output_rect = (Rectangle){ x, y, w - 40, 32 };
     ui_textfield(A.output_rect, A.output, sizeof(A.output), "Where the PDFs are written");
-    if (ui_button((Rectangle){ x + w - 32, y, 32, 32 }, " ", BTN_SECONDARY, ICON_FOLDER) && !plat_dialog_busy())
+    if (ui_icon_button((Rectangle){ x + w - 32, y + 1, 30, 30 }, ICON_FOLDER, "Choose output folder", !plat_dialog_busy()))
         plat_dialog_open(DLG_FOLDER, "Choose the output folder", TAG_OUTPUT);
     y += 42;
 
@@ -790,14 +946,14 @@ static void draw_form(Rectangle c) {
         ui_tooltip("Click to copy the command");
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
     }
-    if (ui_clicked(pv)) {
+    if (ui_clicked(pv, "Copy command")) {
         SetClipboardText(cmd);
         toast(false, "Command copied to the clipboard", NULL);
     }
     y += 62;
 
     if (!busy) {
-        if (ui_button((Rectangle){ x, y, w, 38 }, "Start transcription", BTN_PRIMARY, ICON_PLAY)) start_job();
+        if (ui_button((Rectangle){ x, y, w, 38 }, "Start transcription", BTN_PRIMARY, ICON_PLAY)) app_start_job();
     } else if (ui_button((Rectangle){ x, y, w, 38 }, A.run.cancelled ? "Cancelling..." : "Cancel", BTN_DANGER, ICON_STOP)) {
         runner_cancel(&A.run);
     }
@@ -821,7 +977,7 @@ static void draw_card(Rectangle r, RunVideo *v) {
     if (v->status == RV_DONE && FileExists(pdf)) {
         right -= 70;
         if (ui_button((Rectangle){ right, r.y + (r.height - 28) / 2, 70, 28 }, "Open", BTN_SECONDARY, ICON_NONE))
-            open_doc(pdf, -1, true);
+            app_open(pdf, -1, -1, true);
         right -= 12;
     }
 
@@ -855,7 +1011,7 @@ static void draw_log(Rectangle r) {
     float content = n * lh;
     float max_scroll = fmaxf(0, content - in.height);
     if (ui_hover(r)) {
-        float wheel = GetMouseWheelMove();
+        float wheel = inp_wheel();
         if (wheel != 0) {
             A.log_scroll -= wheel * lh * 3;
             A.log_follow = A.log_scroll >= max_scroll - 1;
@@ -929,7 +1085,7 @@ static void draw_progress(Rectangle c) {
         float content = run->nvideos * (ch + gap);
         float avail = fminf(content, (c.y + c.height - y) * 0.45f);
         Rectangle area = { c.x, y, c.width, avail };
-        if (ui_hover(area)) A.cards_scroll -= GetMouseWheelMove() * 40;
+        if (ui_hover(area)) A.cards_scroll -= inp_wheel() * 40;
         A.cards_scroll = fmaxf(0, fminf(A.cards_scroll, content - avail));
         BeginScissorMode((int)area.x - 2, (int)area.y, (int)area.width + 4, (int)area.height);
         for (int i = 0; i < run->nvideos; i++) {
@@ -966,8 +1122,12 @@ static void draw_progress(Rectangle c) {
 
 static void draw_new_view(Rectangle r) {
     DrawRectangleRec(r, T.bg);
-    float pad = 28;
-    ui_text(F.title, "New transcription", r.x + pad, r.y + 22, T.text);
+    float pad = 28, tx = r.x + pad;
+    if (!A.sidebar_open) {
+        if (ui_icon_button((Rectangle){ r.x + 14, r.y + 20, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true)) app_set_sidebar(true);
+        tx += 30;
+    }
+    ui_text(F.title, "New transcription", tx, r.y + 22, T.text);
     ui_text(F.ui, "Runs electra in the background: audio, Whisper transcript, slide matching, LaTeX and PDF.",
             r.x + pad, r.y + 50, T.muted);
     float top = r.y + 88;
@@ -1007,10 +1167,8 @@ static void draw_statusbar(Rectangle r) {
     } else {
         ui_text_in(F.small, "Ready", (Rectangle){ x, r.y, 200, r.height }, 0, T.muted);
     }
-    if (run->started && ui_hover(left)) {
-        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
-        if (ui_clicked(left)) A.view = VIEW_NEW;
-    }
+    if (run->started && ui_hover(left)) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+    if (run->started && ui_clicked(left, "status:job")) A.view = VIEW_NEW;
 
     snprintf(buf, sizeof(buf), "LLM: %s", A.llm);
     ui_text_in(F.small, buf, (Rectangle){ r.x + r.width - 212, r.y, 200, r.height }, 2, T.faint);
@@ -1020,27 +1178,77 @@ static void draw_toast(void) {
     if (GetTime() > A.toast_until || !A.toast[0]) return;
     float alpha = fminf(1.0f, (float)(A.toast_until - GetTime()) * 3);
     Vector2 sz = ui_measure(F.ui, A.toast);
-    float w = fminf(sz.x + 48, GetScreenWidth() - 40.0f);
-    Rectangle r = { (GetScreenWidth() - w) / 2 + SIDEBAR_W / 2, GetScreenHeight() - STATUS_H - 64, w, 38 };
-    if (r.x < 20) r.x = 20;
+    Rectangle m = A.main_rect;
+    float w = fminf(sz.x + 48, m.width - 40);
+    Rectangle r = { m.x + (m.width - w) / 2, m.y + m.height - 64, w, 38 };
     DrawRectangleRounded((Rectangle){ r.x, r.y + 3, r.width, r.height }, 0.5f, 8, ColorAlpha(BLACK, 0.35f * alpha));
     DrawRectangleRounded(r, 0.5f, 8, ColorAlpha(T.surface_hi, alpha));
     DrawCircleV((Vector2){ r.x + 18, r.y + r.height / 2 }, 4, ColorAlpha(A.toast_error ? T.danger : T.success, alpha));
     ui_text_in(F.ui, A.toast, (Rectangle){ r.x + 30, r.y, r.width - 42, r.height }, 0, ColorAlpha(T.text, alpha));
 }
 
+static void update_window_title(void) {
+    Tab *t = app_active_tab();
+    char title[600];
+    if (A.view == VIEW_LIBRARY && t) snprintf(title, sizeof(title), "%s - eLecTra", app_tab_title(t));
+    else snprintf(title, sizeof(title), "eLecTra");
+    if (strcmp(title, A.window_title) != 0) {
+        snprintf(A.window_title, sizeof(A.window_title), "%s", title);
+        SetWindowTitle(title);
+    }
+}
+
 /* ================================================================ main */
+
+static void usage(void) {
+    printf("Usage: electra-gui [options] [file.pdf | video | folder]\n\n"
+           "Options:\n"
+           "  --listen [socket]   accept commands on a Unix socket (default %s)\n"
+           "  --script <file>     run commands from a file ('-' for stdin), replies on stdout;\n"
+           "                      the app quits after the last command (exit 1 if an expect failed)\n"
+           "  --send [cmd ...]    send one command (or stdin lines) to a running instance and print the reply\n"
+           "  --view library|new  start in the given view\n"
+           "  --screenshot <png>  save a screenshot after --frames frames (default 45) and quit\n"
+           "  -h, --help          show this help; run with --script and the 'help' command for the command list\n",
+           "/tmp/electra-gui-<uid>.sock");
+}
 
 int main(int argc, char **argv) {
     const char *screenshot = NULL;
     int screenshot_frames = 45;
     const char *open_path = NULL;
     int start_view = -1;
+    char sock[256];
+    bool listen = false;
+    control_default_socket(sock, sizeof(sock));
+
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
+        if (!strcmp(argv[i], "--send")) {
+            return control_send(sock, argc - i - 1, argv + i + 1);
+        } else if (!strcmp(argv[i], "--listen")) {
+            listen = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') snprintf(sock, sizeof(sock), "%s", argv[++i]);
+        } else if (!strcmp(argv[i], "--script") && i + 1 < argc) {
+            char err[512];
+            if (!control_add_script(argv[++i], err, sizeof(err))) {
+                fprintf(stderr, "electra-gui: %s\n", err);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) screenshot_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--view") && i + 1 < argc) start_view = !strcmp(argv[++i], "new") ? VIEW_NEW : VIEW_LIBRARY;
-        else open_path = argv[i];
+        else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            usage();
+            return 0;
+        } else open_path = argv[i];
+    }
+    if (listen) {
+        char err[512];
+        if (!control_listen(sock, err, sizeof(err))) {
+            fprintf(stderr, "electra-gui: %s\n", err);
+            return 2;
+        }
+        fprintf(stderr, "electra-gui: listening on %s\n", sock);
     }
 
     SetTraceLogLevel(getenv("ELECTRA_GUI_DEBUG") ? LOG_INFO : LOG_WARNING);
@@ -1049,6 +1257,7 @@ int main(int argc, char **argv) {
     SetWindowMinSize(980, 720);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
+    video_audio_init();
 
     A.dpi = GetWindowScaleDPI().x;
     ui_load_fonts(A.dpi);
@@ -1057,61 +1266,83 @@ int main(int argc, char **argv) {
         return 1;
     }
     load_settings();
-    scan_library();
+    app_scan_library();
     if (open_path) {
-        if (DirectoryExists(open_path)) set_library(open_path);
+        if (DirectoryExists(open_path)) app_set_library(open_path);
         else {
             char abs[PATH_LEN];
             make_abs(open_path, abs, sizeof(abs));
-            open_doc(abs, -1, false);
+            app_open(abs, -1, -1, false);
         }
     }
     if (start_view >= 0) A.view = start_view;
 
     int frame = 0;
-    while (!WindowShouldClose()) {
+    bool quit = false;
+    while (!quit && !WindowShouldClose()) {
         float dpi = GetWindowScaleDPI().x;
         if (fabsf(dpi - A.dpi) > 0.01f) {   // moved to a screen with a different scale
             ui_unload_fonts();
             ui_load_fonts(dpi);
             A.dpi = dpi;
         }
+        control_poll();
+        cmd_frame_begin();
+        inp_begin_frame();
+
         runner_poll(&A.run);
         if (A.was_running && !A.run.running) on_job_finished();
         A.was_running = A.run.running;
         handle_dialog_result();
         handle_drops();
         handle_shortcuts();
+        for (int i = 0; i < A.ntabs; i++) {
+            if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
+        }
+
+        // sidebar slide animation
+        float target = A.sidebar_open ? SIDEBAR_W : 0;
+        A.sidebar_w += (target - A.sidebar_w) * fminf(1.0f, GetFrameTime() * 16);
+        if (fabsf(target - A.sidebar_w) < 0.5f) A.sidebar_w = target;
 
         float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+        bool statusbar = A.sidebar_open || A.run.running;   // minimal mode keeps it only while a job runs
+        float sh = statusbar ? STATUS_H : 0;
+        update_window_title();
+
         BeginDrawing();
         ClearBackground(T.bg);
         ui_begin_frame();
+        hide_cursor = false;
 
-        Rectangle main_r = { SIDEBAR_W, 0, W - SIDEBAR_W, H - STATUS_H };
-        if (A.view == VIEW_LIBRARY) draw_library_view(main_r);
-        else draw_new_view(main_r);
-        draw_sidebar((Rectangle){ 0, 0, SIDEBAR_W, H - STATUS_H });
-        draw_statusbar((Rectangle){ 0, H - STATUS_H, W, STATUS_H });
+        A.main_rect = (Rectangle){ A.sidebar_w, 0, W - A.sidebar_w, H - sh };
+        if (A.view == VIEW_LIBRARY) draw_library_view(A.main_rect);
+        else draw_new_view(A.main_rect);
+        if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
+        if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
         draw_toast();
 
         ui_end_frame();
+        if (hide_cursor != IsCursorHidden()) hide_cursor ? HideCursor() : ShowCursor();
+        quit = cmd_frame_end();
         if (screenshot && ++frame == screenshot_frames) {
-            Image img = LoadImageFromScreen();
+            rlDrawRenderBatchActive();   // the last draws are still batched; flush them into the framebuffer
+        Image img = LoadImageFromScreen();
             ExportImage(img, screenshot);
             UnloadImage(img);
-            EndDrawing();
-            break;
+            quit = true;
         }
         EndDrawing();
     }
 
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
-    save_settings();
-    for (int i = 0; i < A.ntabs; i++) pdf_close(A.tabs[i]);
+    app_save_settings();
+    while (A.ntabs) app_close_tab(A.ntabs - 1);
     runner_free(&A.run);
+    control_shutdown();
     pdf_shutdown();
+    video_audio_shutdown();
     ui_unload_fonts();
     CloseWindow();
-    return 0;
+    return cmd_exit_code();
 }

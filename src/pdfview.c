@@ -1,5 +1,6 @@
 // pdfview.c - Continuous-scroll PDF viewer widget backed by MuPDF
 #include "pdfview.h"
+#include "input.h"
 #include "ui.h"
 
 #include <mupdf/fitz.h>
@@ -15,6 +16,7 @@
 #define MAX_TEX_SIDE 8192.0f
 #define KEEP_AROUND 2        // pages kept as textures beyond the visible range
 #define RERENDER_DELAY 0.15  // seconds a zoom must be stable before re-rasterizing
+#define MAX_VISIBLE_LINKS 256
 
 typedef struct {
     float x0, y0, x1, y1;    // relative to the page's top-left corner, in points
@@ -46,6 +48,9 @@ struct PdfDoc {
     double zoom_changed;
     bool dragging_bar;
     float drag_off;
+    PdfLinkInfo vis[MAX_VISIBLE_LINKS];
+    int nvis;
+    bool busy;
 };
 
 static fz_context *ctx;
@@ -148,11 +153,25 @@ float pdf_scroll(const PdfDoc *d) { return d->scroll; }
 void pdf_goto_page(PdfDoc *d, int page) { d->pending_page = page; }
 void pdf_set_scroll(PdfDoc *d, float scroll) { d->scroll = scroll; d->pending_page = -1; }
 
+int pdf_visible_links(const PdfDoc *d, PdfLinkInfo *out, int max) {
+    int n = d->nvis < max ? d->nvis : max;
+    memcpy(out, d->vis, sizeof(PdfLinkInfo) * n);
+    return n;
+}
+
+bool pdf_busy(const PdfDoc *d) { return d->busy; }
+
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 void pdf_zoom_by(PdfDoc *d, float factor) {
     d->fit = false;
     d->zoom = clampf(d->zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    d->zoom_changed = GetTime();
+}
+
+void pdf_set_zoom(PdfDoc *d, float zoom) {
+    d->fit = false;
+    d->zoom = clampf(zoom, MIN_ZOOM, MAX_ZOOM);
     d->zoom_changed = GetTime();
 }
 
@@ -240,7 +259,7 @@ static void layout(PdfDoc *d) {
 
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     PdfViewResult res = { .hover_page = -1 };
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = inp_mouse();
     bool hover = input && CheckCollisionPointRec(mouse, area);
 
     if (d->fit) {
@@ -264,9 +283,8 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
 
     /* ---- input */
     if (hover) {
-        Vector2 wheel = GetMouseWheelMoveV();
-        bool mod = IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER) ||
-                   IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        Vector2 wheel = inp_wheel_v();
+        bool mod = inp_mod();
         if (mod && wheel.y != 0) {
             float anchor = mouse.y - area.y;
             float frac = (d->scroll + anchor) / d->total_h;
@@ -279,19 +297,18 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         }
     }
     if (input && !ui_text_focused()) {
-        bool mod = IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER) ||
-                   IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
-        if (IsKeyPressed(KEY_PAGE_DOWN) || IsKeyPressed(KEY_SPACE)) d->scroll += area.height * 0.9f;
-        if (IsKeyPressed(KEY_PAGE_UP)) d->scroll -= area.height * 0.9f;
-        if (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN)) d->scroll += 60;
-        if (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP)) d->scroll -= 60;
-        if (IsKeyPressed(KEY_HOME)) d->scroll = 0;
-        if (IsKeyPressed(KEY_END)) d->scroll = d->total_h;
-        if (IsKeyPressed(KEY_RIGHT) && !mod) d->pending_page = d->current + 1 < d->npages ? d->current + 1 : d->current;
-        if (IsKeyPressed(KEY_LEFT) && !mod) d->pending_page = d->current > 0 ? d->current - 1 : 0;
-        if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) pdf_zoom_by(d, 1.15f);
-        if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) pdf_zoom_by(d, 1 / 1.15f);
-        if (IsKeyPressed(KEY_ZERO)) pdf_fit_width(d);
+        bool mod = inp_mod();
+        if (inp_key_pressed(KEY_PAGE_DOWN) || inp_key_pressed(KEY_SPACE)) d->scroll += area.height * 0.9f;
+        if (inp_key_pressed(KEY_PAGE_UP)) d->scroll -= area.height * 0.9f;
+        if (inp_key_pressed(KEY_DOWN) || inp_key_repeat(KEY_DOWN)) d->scroll += 60;
+        if (inp_key_pressed(KEY_UP) || inp_key_repeat(KEY_UP)) d->scroll -= 60;
+        if (inp_key_pressed(KEY_HOME)) d->scroll = 0;
+        if (inp_key_pressed(KEY_END)) d->scroll = d->total_h;
+        if (inp_key_pressed(KEY_RIGHT) && !mod) d->pending_page = d->current + 1 < d->npages ? d->current + 1 : d->current;
+        if (inp_key_pressed(KEY_LEFT) && !mod) d->pending_page = d->current > 0 ? d->current - 1 : 0;
+        if (inp_key_pressed(KEY_EQUAL) || inp_key_pressed(KEY_KP_ADD)) pdf_zoom_by(d, 1.15f);
+        if (inp_key_pressed(KEY_MINUS) || inp_key_pressed(KEY_KP_SUBTRACT)) pdf_zoom_by(d, 1 / 1.15f);
+        if (inp_key_pressed(KEY_ZERO)) pdf_fit_width(d);
         layout(d);
     }
 
@@ -310,6 +327,8 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     bool zoom_stable = GetTime() - d->zoom_changed > RERENDER_DELAY;
     int first = -1, last = -1, rendered = 0;
     d->current = 0;
+    d->nvis = 0;
+    d->busy = false;
     for (int i = 0; i < d->npages; i++) {
         if (d->offs[i] <= d->scroll + area.height * 0.35f) d->current = i;
     }
@@ -330,6 +349,8 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         if (need && rendered < 1) {
             render_page(d, i, want);
             rendered++;
+        } else if (need) {
+            d->busy = true;
         }
         if (pg->tex.id) {
             DrawTexturePro(pg->tex, (Rectangle){ 0, 0, (float)pg->tex.width, (float)pg->tex.height }, pr,
@@ -342,13 +363,18 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
             Link *l = &pg->links[k];
             Rectangle lr = { pr.x + l->x0 * d->zoom, pr.y + l->y0 * d->zoom,
                              (l->x1 - l->x0) * d->zoom, (l->y1 - l->y0) * d->zoom };
-            if (!hover || !CheckCollisionPointRec(mouse, lr)) continue;
+            bool on_screen = CheckCollisionRecs(lr, area);
+            if (on_screen && d->nvis < MAX_VISIBLE_LINKS) {
+                d->vis[d->nvis++] = (PdfLinkInfo){ i, lr, l->uri, l->target_page };
+                ui_register("link", l->uri, NULL, lr, true);
+            }
+            if (!hover || !on_screen || !CheckCollisionPointRec(mouse, lr)) continue;
             DrawRectangleRec(lr, (Color){ T.accent.r, T.accent.g, T.accent.b, 40 });
             DrawRectangleRec((Rectangle){ lr.x, lr.y + lr.height - 1.5f, lr.width, 1.5f }, T.accent);
             ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
             if (l->target_page >= 0) res.hover_page = l->target_page;
             else res.hover_uri = l->uri;
-            if (ui_clicked(lr)) {
+            if (ui_clicked(lr, NULL)) {
                 if (l->target_page >= 0) {
                     res.jumped = true;
                     res.prev_scroll = d->scroll;
@@ -376,11 +402,11 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         float ty = track.y + (track.height - th) * (d->scroll / max_scroll);
         Rectangle thumb = { track.x, ty, track.width, th };
         bool over = input && CheckCollisionPointRec(mouse, (Rectangle){ track.x - 6, track.y, 16, track.height });
-        if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (over && inp_pressed(MOUSE_BUTTON_LEFT)) {
             d->dragging_bar = true;
             d->drag_off = CheckCollisionPointRec(mouse, thumb) ? mouse.y - ty : th / 2;
         }
-        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) d->dragging_bar = false;
+        if (!inp_down(MOUSE_BUTTON_LEFT)) d->dragging_bar = false;
         if (d->dragging_bar) {
             float t = (mouse.y - d->drag_off - track.y) / fmaxf(1, track.height - th);
             d->scroll = clampf(t, 0, 1) * max_scroll;

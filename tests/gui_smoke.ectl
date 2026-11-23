@@ -1,0 +1,82 @@
+# End-to-end smoke test for electra-gui (run with `make test-gui`, from build/fixtures).
+# Every line is one command; replies are JSON lines on stdout. A failed `expect`
+# makes the run exit with status 1.
+
+window 1280 800
+sidebar show
+library .
+expect library.count == 2
+
+# ---- PDF viewer
+open notes.pdf
+idle
+expect active.kind == pdf
+expect active.pages == 2
+expect active.page == 1
+screenshot shot_notes.png
+links
+move "link:slides.pdf"
+expect tooltip ~ "Open slide 2"
+
+# internal link jumps to page 2, back returns
+link "Go to page"
+idle
+expect active.page == 2
+back
+idle
+expect active.page == 1
+
+# slide badge opens the deck at the right page in a new tab
+link "Open slide"
+idle
+expect tabs == 2
+expect active.title == slides
+expect active.page == 2
+back
+idle
+expect active.title == notes
+
+# ---- built-in video player
+link "Play recording"
+idle 15
+expect active.kind == video
+expect active.playing == true
+expect active.time >= 2.9
+wait 1500
+expect active.time >= 4
+screenshot shot_video.png
+pause
+seek 7
+expect active.time >= 6.9
+expect active.playing == false
+key space
+expect active.playing == true
+pause
+
+# ---- minimal (Preview-like) mode
+sidebar hide
+expect sidebar == false
+tab notes
+idle
+screenshot shot_minimal.png
+key \ cmd
+expect sidebar == true
+
+# ---- new transcription through the fake electra
+view new
+click "field:e.g. Distributed"
+type "Test Course"
+expect form.course == "Test Course"
+add-video lecture.mp4
+set output out
+set electra ./fake_electra.sh
+start
+wait-job 30
+expect job.state == finished
+expect job.done == 1
+expect job.failed == 0
+screenshot shot_job.png
+open out/lecture.pdf
+idle
+expect active.title == lecture
+quit

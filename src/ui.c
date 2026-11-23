@@ -1,5 +1,6 @@
 // ui.c - Minimal immediate-mode widget kit on top of raylib
 #include "ui.h"
+#include "input.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -38,7 +39,12 @@ static struct {
     char tooltip[512], last_tooltip[512];
     float tooltip_time;
     float dpi;
+    char focus_label[192];
 } U = { .last_cursor = -1, .dpi = 1.0f };
+
+#define MAX_WIDGETS 1024
+static UIWidget widgets[2][MAX_WIDGETS];
+static int nwidgets[2], wbuild;   // wbuild is filled this frame, the other one is the last frame
 
 /* ---------------------------------------------------------------- fonts */
 
@@ -139,7 +145,24 @@ void ui_unload_fonts(void) {
 
 /* ---------------------------------------------------------------- frame */
 
+void ui_register(const char *kind, const char *label, const char *value, Rectangle r, bool enabled) {
+    if (nwidgets[wbuild] >= MAX_WIDGETS) return;
+    UIWidget *w = &widgets[wbuild][nwidgets[wbuild]++];
+    snprintf(w->kind, sizeof(w->kind), "%s", kind);
+    snprintf(w->label, sizeof(w->label), "%s", label ? label : "");
+    snprintf(w->value, sizeof(w->value), "%s", value ? value : "");
+    w->rect = r;
+    w->enabled = enabled;
+}
+
+int ui_widget_count(void) { return nwidgets[!wbuild]; }
+const UIWidget *ui_widget(int i) { return &widgets[!wbuild][i]; }
+const char *ui_focused_label(void) { return U.focus ? U.focus_label : ""; }
+const char *ui_tooltip_text(void) { return U.tooltip_time >= 0.35f ? U.last_tooltip : ""; }
+
 void ui_begin_frame(void) {
+    wbuild = !wbuild;
+    nwidgets[wbuild] = 0;
     U.cursor = MOUSE_CURSOR_DEFAULT;
     U.tooltip[0] = '\0';
 }
@@ -153,7 +176,7 @@ static void draw_tooltip(void) {
     }
     if (!U.tooltip[0] || U.tooltip_time < 0.35f) return;
 
-    Vector2 m = GetMousePosition();
+    Vector2 m = inp_mouse();
     Vector2 sz = ui_measure(F.small, U.tooltip);
     Rectangle r = { m.x + 12, m.y + 18, sz.x + 16, sz.y + 10 };
     if (r.x + r.width > GetScreenWidth() - 4) r.x = GetScreenWidth() - 4 - r.width;
@@ -163,7 +186,7 @@ static void draw_tooltip(void) {
 }
 
 void ui_end_frame(void) {
-    if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) U.active = 0;
+    if (inp_released(MOUSE_BUTTON_LEFT)) U.active = 0;
     draw_tooltip();
     if (U.cursor != U.last_cursor) {
         SetMouseCursor(U.cursor);
@@ -171,7 +194,7 @@ void ui_end_frame(void) {
     }
 }
 
-bool ui_hover(Rectangle r) { return CheckCollisionPointRec(GetMousePosition(), r); }
+bool ui_hover(Rectangle r) { return CheckCollisionPointRec(inp_mouse(), r); }
 void ui_set_cursor(int cursor) { U.cursor = cursor; }
 void ui_tooltip(const char *text) { snprintf(U.tooltip, sizeof(U.tooltip), "%s", text); }
 bool ui_text_focused(void) { return U.focus != 0; }
@@ -187,11 +210,14 @@ static unsigned hash_id(const char *s, Rectangle r) {
 
 static bool click_logic(unsigned id, Rectangle r) {
     bool hover = ui_hover(r);
-    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) U.active = id;
-    return hover && U.active == id && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+    if (hover && inp_pressed(MOUSE_BUTTON_LEFT)) U.active = id;
+    return hover && U.active == id && inp_released(MOUSE_BUTTON_LEFT);
 }
 
-bool ui_clicked(Rectangle r) { return click_logic(hash_id("#area", r), r); }
+bool ui_clicked(Rectangle r, const char *name) {
+    if (name) ui_register("item", name, NULL, r, true);
+    return click_logic(hash_id("#area", r), r);
+}
 
 /* ---------------------------------------------------------------- text */
 
@@ -328,6 +354,18 @@ void ui_icon(int icon, Rectangle r, Color c) {
         rrect_lines((Rectangle){ x + 0.32f * s, y + 0.32f * s, 0.5f * s, 0.52f * s }, 2, t, c);
         L(0.2f, 0.66f, 0.2f, 0.18f); L(0.19f, 0.18f, 0.66f, 0.18f);
         break;
+    case ICON_SIDEBAR:
+        rrect_lines((Rectangle){ x + 0.12f * s, y + 0.2f * s, 0.76f * s, 0.6f * s }, 2, t, c);
+        L(0.38f, 0.2f, 0.38f, 0.8f);
+        break;
+    case ICON_PAUSE:
+        rrect((Rectangle){ x + 0.28f * s, y + 0.2f * s, 0.15f * s, 0.6f * s }, 1, c);
+        rrect((Rectangle){ x + 0.57f * s, y + 0.2f * s, 0.15f * s, 0.6f * s }, 1, c);
+        break;
+    case ICON_VIDEO:
+        rrect_lines((Rectangle){ x + 0.1f * s, y + 0.26f * s, 0.56f * s, 0.48f * s }, 2, t, c);
+        DrawTriangle(P(0.7f, 0.5f), P(0.9f, 0.68f), P(0.9f, 0.32f), c);
+        break;
     default:
         break;
     }
@@ -344,6 +382,7 @@ void ui_spinner(Vector2 center, float radius, Color c) {
 
 bool ui_button(Rectangle r, const char *label, int style, int icon) {
     unsigned id = hash_id(label, r);
+    ui_register("button", label, NULL, r, true);
     bool hover = ui_hover(r);
     bool clicked = click_logic(id, r);
     bool pressed = U.active == id && hover;
@@ -384,6 +423,7 @@ bool ui_button(Rectangle r, const char *label, int style, int icon) {
 
 bool ui_icon_button(Rectangle r, int icon, const char *tooltip, bool enabled) {
     unsigned id = hash_id(tooltip, r);
+    ui_register("icon", tooltip, NULL, r, enabled);
     bool hover = ui_hover(r);
     if (!enabled) {
         ui_icon(icon, (Rectangle){ r.x + (r.width - 16) / 2, r.y + (r.height - 16) / 2, 16, 16 }, T.faint);
@@ -401,6 +441,7 @@ bool ui_icon_button(Rectangle r, int icon, const char *tooltip, bool enabled) {
 
 bool ui_checkbox(Rectangle r, const char *label, bool *value) {
     unsigned id = hash_id(label, r);
+    ui_register("checkbox", label, *value ? "on" : "off", r, true);
     bool hover = ui_hover(r);
     bool clicked = click_logic(id, r);
     if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
@@ -431,16 +472,19 @@ bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder) {
     unsigned id = (unsigned)(uintptr_t)buf;
     bool hover = ui_hover(r);
     bool changed = false;
+    ui_register("field", placeholder, buf, r, true);
     if (hover) ui_set_cursor(MOUSE_CURSOR_IBEAM);
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        if (hover) U.focus = id;
-        else if (U.focus == id) U.focus = 0;
+    if (inp_pressed(MOUSE_BUTTON_LEFT)) {
+        if (hover) {
+            U.focus = id;
+            snprintf(U.focus_label, sizeof(U.focus_label), "%s", placeholder ? placeholder : "");
+        } else if (U.focus == id) U.focus = 0;
     }
 
     bool focused = U.focus == id;
     if (focused) {
         int ch;
-        while ((ch = GetCharPressed()) > 0) {
+        while ((ch = inp_char()) > 0) {
             int n;
             const char *u = CodepointToUTF8(ch, &n);
             int len = (int)strlen(buf);
@@ -450,9 +494,8 @@ bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder) {
                 changed = true;
             }
         }
-        bool mod = IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER) ||
-                   IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
-        if (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) {
+        bool mod = inp_mod();
+        if (inp_key_pressed(KEY_BACKSPACE) || inp_key_repeat(KEY_BACKSPACE)) {
             int len = (int)strlen(buf);
             if (mod) len = 0;
             else if (len > 0) {
@@ -462,15 +505,15 @@ bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder) {
             buf[len] = '\0';
             changed = true;
         }
-        if (mod && IsKeyPressed(KEY_V)) {
+        if (mod && inp_key_pressed(KEY_V)) {
             const char *clip = GetClipboardText();
             if (clip) {
                 append_text(buf, cap, clip);
                 changed = true;
             }
         }
-        if (mod && IsKeyPressed(KEY_C)) SetClipboardText(buf);
-        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_TAB)) U.focus = 0;
+        if (mod && inp_key_pressed(KEY_C)) SetClipboardText(buf);
+        if (inp_key_pressed(KEY_ENTER) || inp_key_pressed(KEY_ESCAPE) || inp_key_pressed(KEY_TAB)) U.focus = 0;
     }
 
     rrect(r, 6, T.surface);

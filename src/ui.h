@@ -31,8 +31,17 @@ enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
 enum {
     ICON_NONE, ICON_FOLDER, ICON_PLUS, ICON_X, ICON_CHECK, ICON_PLAY, ICON_BACK,
     ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
-    ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY
+    ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO
 };
+
+// Every interactive widget drawn in a frame is recorded so scripts can find and click it
+typedef struct {
+    char kind[12];           // button, icon, checkbox, field, item
+    char label[192];
+    char value[192];         // field text / checkbox state
+    Rectangle rect;
+    bool enabled;
+} UIWidget;
 
 void ui_load_fonts(float dpi);
 void ui_unload_fonts(void);
@@ -41,11 +50,18 @@ void ui_begin_frame(void);
 void ui_end_frame(void);
 
 bool ui_hover(Rectangle r);
-bool ui_clicked(Rectangle r);   // press+release inside r, no widget id needed
+// press+release inside r; a non-NULL name registers the area as an "item" widget
+bool ui_clicked(Rectangle r, const char *name);
 void ui_set_cursor(int cursor);
 void ui_tooltip(const char *text);
 bool ui_text_focused(void);
 void ui_clear_focus(void);
+const char *ui_focused_label(void);
+const char *ui_tooltip_text(void);   // tooltip shown in the last frame, or ""
+
+int ui_widget_count(void);           // widgets of the last completed frame
+const UIWidget *ui_widget(int i);
+void ui_register(const char *kind, const char *label, const char *value, Rectangle r, bool enabled);
 
 Vector2 ui_measure(UIFont f, const char *s);
 void ui_text(UIFont f, const char *s, float x, float y, Color c);
