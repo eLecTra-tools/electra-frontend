@@ -482,7 +482,9 @@ static int c_key(SB *out) {
 static int c_type(SB *out) {
     if (P.phase == 0) {
         if (!has_arg(1)) return fail(out, "usage: type <text>");
-        if (!ui_text_focused()) return fail(out, "no text field is focused (click one first)");
+        // a single character may be a shortcut typed as such (< and > change the video speed)
+        if (!ui_text_focused() && strlen(arg(1)) != 1)
+            return fail(out, "no text field is focused (click one first; single characters go to shortcuts)");
         inp_inject_text(arg(1));
         P.target = inp_mouse();
         P.phase = 1;
@@ -916,7 +918,7 @@ static const struct {
     { "scroll", c_scroll, "scroll [notches] [x y]     mouse wheel (40 pt per notch), negative scrolls down" },
     { "pinch", c_pinch, "pinch <amount> [x y]       trackpad pinch at the pointer (or x y): 0.1 zooms in 10%" },
     { "key", c_key, "key <name> [cmd] [shift] [alt]" },
-    { "type", c_type, "type <text>                into the focused field" },
+    { "type", c_type, "type <text>                into the focused field (one character: as a shortcut)" },
     { "view", c_view, "view library|new" },
     { "sidebar", c_sidebar, "sidebar show|hide|toggle" },
     { "window", c_window, "window <width> <height>" },
