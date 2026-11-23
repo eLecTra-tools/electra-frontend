@@ -1,0 +1,39 @@
+// pdfview.h - Continuous-scroll PDF viewer widget backed by MuPDF
+#ifndef ELECTRA_PDFVIEW_H
+#define ELECTRA_PDFVIEW_H
+
+#include "raylib.h"
+#include <stdbool.h>
+
+typedef struct PdfDoc PdfDoc;
+
+typedef struct {
+    const char *clicked_uri;   // external link clicked this frame (owned by the document)
+    const char *hover_uri;     // external link under the mouse
+    int hover_page;            // internal link under the mouse: target page (0-based), else -1
+    bool jumped;               // an internal link was followed this frame
+    float prev_scroll;         // scroll position before the jump
+} PdfViewResult;
+
+bool pdf_init(void);
+void pdf_shutdown(void);
+
+PdfDoc *pdf_open(const char *path, char *err, int errlen);
+void pdf_close(PdfDoc *d);
+
+const char *pdf_path(const PdfDoc *d);
+const char *pdf_title(const PdfDoc *d);
+int pdf_page_count(const PdfDoc *d);
+int pdf_current_page(const PdfDoc *d);   // 0-based
+float pdf_zoom(const PdfDoc *d);
+bool pdf_is_fit_width(const PdfDoc *d);
+float pdf_scroll(const PdfDoc *d);
+
+void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
+void pdf_set_scroll(PdfDoc *d, float scroll);
+void pdf_zoom_by(PdfDoc *d, float factor);
+void pdf_fit_width(PdfDoc *d);
+
+PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input_enabled);
+
+#endif

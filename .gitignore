@@ -1,0 +1,5 @@
+build/
+electra-gui
+electra-gui-*
+*.dSYM/
+.DS_Store

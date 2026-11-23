@@ -1,0 +1,66 @@
+// ui.h - Minimal immediate-mode widget kit on top of raylib (theme, fonts, widgets, icons)
+#ifndef ELECTRA_UI_H
+#define ELECTRA_UI_H
+
+#include "raylib.h"
+#include <stdbool.h>
+
+typedef struct {
+    Color bg, sidebar, panel, surface, surface_hi, border;
+    Color text, muted, faint;
+    Color accent, accent_hi, accent_soft;
+    Color teal, success, danger, warn;
+    Color page_bg;
+} Theme;
+
+// A font atlas rasterized at size*dpi, drawn at its logical size
+typedef struct {
+    Font font;
+    float size;
+} UIFont;
+
+typedef struct {
+    UIFont ui, bold, small, title, mono;
+} Fonts;
+
+extern Theme T;
+extern Fonts F;
+
+enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
+
+enum {
+    ICON_NONE, ICON_FOLDER, ICON_PLUS, ICON_X, ICON_CHECK, ICON_PLAY, ICON_BACK,
+    ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
+    ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY
+};
+
+void ui_load_fonts(float dpi);
+void ui_unload_fonts(void);
+
+void ui_begin_frame(void);
+void ui_end_frame(void);
+
+bool ui_hover(Rectangle r);
+bool ui_clicked(Rectangle r);   // press+release inside r, no widget id needed
+void ui_set_cursor(int cursor);
+void ui_tooltip(const char *text);
+bool ui_text_focused(void);
+void ui_clear_focus(void);
+
+Vector2 ui_measure(UIFont f, const char *s);
+void ui_text(UIFont f, const char *s, float x, float y, Color c);
+// Draws s inside r, vertically centered; align: 0 left, 1 center, 2 right. Truncates with an ellipsis.
+void ui_text_in(UIFont f, const char *s, Rectangle r, int align, Color c);
+// Copies s into out, truncated with "..." so that it fits in max_w
+void ui_ellipsize(UIFont f, const char *s, float max_w, char *out, int outlen);
+
+bool ui_button(Rectangle r, const char *label, int style, int icon);
+bool ui_icon_button(Rectangle r, int icon, const char *tooltip, bool enabled);
+bool ui_checkbox(Rectangle r, const char *label, bool *value);
+bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder);
+
+void ui_icon(int icon, Rectangle r, Color c);
+void ui_spinner(Vector2 center, float radius, Color c);
+void ui_panel(Rectangle r, Color fill, bool border);
+
+#endif
