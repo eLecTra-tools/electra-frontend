@@ -375,21 +375,44 @@ static int c_widgets(SB *out) {
     return C_OK;
 }
 
-static int c_click(SB *out) {
+// The point a pointer command acts on: <x> <y> or the center of the widget matching <label>.
+// Returns C_OK with P.target set, C_WAIT while the widget may still appear, or a failure.
+static int pointer_target(SB *out, const char *usage) {
+    double x, y;
+    if (P.argc == 3 && parse_double(arg(1), &x) && parse_double(arg(2), &y)) {
+        P.target = (Vector2){ (float)x, (float)y };
+        return C_OK;
+    }
+    if (!has_arg(1)) return fail(out, usage);
+    const UIWidget *w = find_widget(arg(1), NULL);
+    if (!w && !timed_out(2)) return C_WAIT;   // it may appear in the next frames
+    if (!w) return fail(out, "no widget matches that label (see `widgets`)");
+    if (!w->enabled) return fail(out, "widget is disabled");
+    P.target = (Vector2){ w->rect.x + w->rect.width / 2, w->rect.y + w->rect.height / 2 };
+    return C_OK;
+}
+
+// click, dblclick and press: `clicks` full clicks, or 0 for a press held until `release`
+static int pointer_cmd(SB *out, int clicks, const char *usage) {
     if (P.phase == 0) {
-        double x, y;
-        if (P.argc == 3 && parse_double(arg(1), &x) && parse_double(arg(2), &y)) {
-            P.target = (Vector2){ (float)x, (float)y };
-        } else if (has_arg(1)) {
-            const UIWidget *w = find_widget(arg(1), NULL);
-            if (!w && !timed_out(2)) return C_WAIT;   // it may appear in the next frames
-            if (!w) return fail(out, "no widget matches that label (see `widgets`)");
-            if (!w->enabled) return fail(out, "widget is disabled");
-            P.target = (Vector2){ w->rect.x + w->rect.width / 2, w->rect.y + w->rect.height / 2 };
-        } else {
-            return fail(out, "usage: click <label> | click <x> <y>");
-        }
-        inp_inject_click(P.target, MOUSE_BUTTON_LEFT);
+        int r = pointer_target(out, usage);
+        if (r != C_OK) return r;
+        if (clicks == 0) inp_inject_press(P.target);
+        for (int i = 0; i < clicks; i++) inp_inject_click(P.target, MOUSE_BUTTON_LEFT);
+        P.phase = 1;
+        return C_WAIT;
+    }
+    return wait_input(out);
+}
+
+static int c_click(SB *out) { return pointer_cmd(out, 1, "usage: click <label> | click <x> <y>"); }
+static int c_dblclick(SB *out) { return pointer_cmd(out, 2, "usage: dblclick <label> | dblclick <x> <y>"); }
+static int c_press(SB *out) { return pointer_cmd(out, 0, "usage: press <label> | press <x> <y>"); }
+
+static int c_release(SB *out) {
+    if (P.phase == 0) {
+        inp_inject_release();
+        P.target = inp_mouse();
         P.phase = 1;
         return C_WAIT;
     }
@@ -408,11 +431,10 @@ static int c_move(SB *out) {
             P.target = (Vector2){ w->rect.x + w->rect.width / 2, w->rect.y + w->rect.height / 2 };
         }
         inp_inject_move(P.target);
-        // hold still long enough for tooltips to appear
-        for (int i = 0; i < 30; i++) inp_inject_move(P.target);
         P.phase = 1;
         return C_WAIT;
     }
+    if (!timed_out(0.5)) return C_WAIT;   // hold still long enough for tooltips to appear (0.35 s)
     return wait_input(out);
 }
 
@@ -913,6 +935,9 @@ static const struct {
     { "expect", c_expect, "expect <key> <op> <value>  assertion (== != < <= > >= ~); failures make --script exit 1" },
     { "widgets", c_widgets, "widgets [filter]           interactive widgets of the last frame" },
     { "click", c_click, "click <label> | <x> <y>    click a widget (\"kind:label\" narrows) or a point" },
+    { "dblclick", c_dblclick, "dblclick <label> | <x> <y> double click" },
+    { "press", c_press, "press <label> | <x> <y>    left button down and held (until release)" },
+    { "release", c_release, "release                    left button up where the pointer is" },
     { "move", c_move, "move <label> | <x> <y>     hover (tooltips appear)" },
     { "drag", c_drag, "drag <x1> <y1> <x2> <y2>" },
     { "scroll", c_scroll, "scroll [notches] [x y]     mouse wheel (40 pt per notch), negative scrolls down" },

@@ -133,6 +133,7 @@ void ui_load_fonts(float dpi) {
     F.bold  = load_font(BOLD_FONTS, 14, dpi);
     F.title = load_font(BOLD_FONTS, 20, dpi);
     F.mono  = load_font(MONO_FONTS, 12, dpi);
+    F.tiny  = load_font(BOLD_FONTS, 10, dpi);
 }
 
 void ui_unload_fonts(void) {
@@ -141,6 +142,7 @@ void ui_unload_fonts(void) {
     unload_font(&F.bold);
     unload_font(&F.title);
     unload_font(&F.mono);
+    unload_font(&F.tiny);
 }
 
 /* ---------------------------------------------------------------- frame */
@@ -569,6 +571,14 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
     case ICON_VIDEO:
         BOX(0.1f, 0.26f, 0.56f, 0.48f, 2, t);
         TRI(0.7f, 0.5f, 0.9f, 0.68f, 0.9f, 0.32f);
+        break;
+    case ICON_REWIND:   // counterclockwise: the arrow at the top points left (mirror of ICON_FORWARD)
+        ARC(0.5f, 0.54f, 0.36f, -88, 215);
+        TRI(0.55f, 0.07f, 0.55f, 0.35f, 0.33f, 0.21f);
+        break;
+    case ICON_FORWARD:
+        ARC(0.5f, 0.54f, 0.36f, -35, 268);
+        TRI(0.45f, 0.07f, 0.45f, 0.35f, 0.67f, 0.21f);
         break;
     default:
         break;

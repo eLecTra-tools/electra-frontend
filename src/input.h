@@ -32,6 +32,8 @@ bool inp_mod(void);           // Cmd (macOS) or Ctrl held
 void inp_inject_move(Vector2 p);
 void inp_inject_click(Vector2 p, int button);
 void inp_inject_drag(Vector2 from, Vector2 to, int steps);
+void inp_inject_press(Vector2 p);     // left button down, held until inp_inject_release
+void inp_inject_release(void);
 void inp_inject_wheel(Vector2 p, float dy);   // dy in wheel notches (positive scrolls up)
 void inp_inject_magnify(Vector2 p, float amount);
 void inp_inject_key(int key, bool cmd, bool shift, bool alt);

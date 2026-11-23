@@ -149,6 +149,12 @@ void plat_set_app_icon(Image img) {
     id app = MSG(id, (id)objc_getClass("NSApplication"), "sharedApplication");
     ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
 }
+
+double plat_double_click_interval(void) {
+    double (*fn)(id, SEL) = (double (*)(id, SEL))objc_msgSend;
+    double t = fn((id)objc_getClass("NSEvent"), sel_registerName("doubleClickInterval"));
+    return t > 0.1 && t < 5 ? t : 0.5;
+}
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
@@ -158,6 +164,7 @@ void plat_gestures_take(PlatGestures *out) { *out = (PlatGestures){ 0 }; }
 void plat_wait_events(double seconds, float content_w, float content_h) { WaitTime(seconds); }
 void plat_on_live_resize(void *native_window, void (*draw)(void)) {}
 void plat_set_app_icon(Image img) { SetWindowIcon(img); }
+double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClickTime() on Windows, the GTK setting on Linux
 #endif
 
 #ifdef _WIN32

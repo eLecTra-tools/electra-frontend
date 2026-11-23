@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the fixtures for the end-to-end GUI test in the given folder:
-#   lecture.mp4  10 s test pattern with a tone, video stored ahead of its audio like real recordings
+#   lecture.mp4  30 s test pattern with a tone, video stored ahead of its audio like real recordings
 #   slides.pdf   3-page slide deck
 #   notes.pdf    2-page lecture notes with electra-style slide/video badges and an internal link
 set -euo pipefail
@@ -11,7 +11,7 @@ mkdir -p "$DIR"
 cd "$DIR"
 
 ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=330:sample_rate=48000 \
-    -t 10 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest -chunk_duration 1000000 lecture.mp4
+    -t 30 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest -chunk_duration 1000000 lecture.mp4
 
 cat > slides.tex <<'EOF'
 \documentclass{article}

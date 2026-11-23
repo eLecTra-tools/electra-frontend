@@ -20,6 +20,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Prompt window move/resize, redraw while resizing | ✅ | ⚠️ | ❌ |
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
+| Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
 | Paths, config dir | ✅ | ❔ | ❌ |
@@ -94,6 +95,11 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   (Dock and app switcher; only while running, there is no `.app` bundle or `.icns` yet).
   Elsewhere: raylib's `SetWindowIcon`, untested; Wayland ignores window icons and needs a `.desktop`
   file. `electra-gui --export-icon icon.png` writes the 1024 px source for packaging.
+
+### Double-click interval — `src/platform.c` (`plat_double_click_interval`)
+- Double-clicking a side of the video seeks ±10 s. macOS reads `+[NSEvent doubleClickInterval]`
+  (System Settings › Accessibility › Pointer Control); elsewhere it is a fixed 0.4 s. Windows has
+  `GetDoubleClickTime()` (milliseconds); GTK desktops have `gtk-double-click-time`.
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through

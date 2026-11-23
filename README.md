@@ -4,6 +4,9 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
 
 - **Library**: lecture PDFs in tabs; slide badges open the deck at the right page, video badges play the
   recording in a built-in player tab at the right moment.
+- **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
+  back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
+  10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
@@ -31,7 +34,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 |---|---|
 | `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, ...) |
 | `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
-| `click <label>`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code |
+| `click <label>`, `dblclick`, `press`/`release`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code (the video picture's halves are `picture left` / `picture right`) |
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |

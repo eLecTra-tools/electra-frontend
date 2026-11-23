@@ -30,6 +30,21 @@ enum { TAG_LIBRARY, TAG_SLIDES, TAG_OUTPUT, TAG_VIDEOS, TAG_PDF };
 App A;
 static bool hide_cursor;   // set while drawing when the video controls are hidden
 
+// Mouse gestures on the video picture: a click toggles playback, double-clicking a side skips
+// 10 s (each further click in the series 10 s more), holding plays at 3x until released
+static struct {
+    bool pressed, held;      // a press on the picture in progress; it became a hold
+    double press_t;
+    int press_side;          // -1 left half, 1 right half
+    int clicks;              // clicks in the current series (0: none)
+    double click_t;          // when the series' last click happened
+    int click_side;
+    Video *boost;            // the video sped up by a hold, NULL when none
+    double boost_from;       // its speed before
+    bool boost_paused;       // it was paused: pause again on release
+    double skip_t, skip_total;   // feedback: the skips of the last second add up ("+30 s")
+} PG;
+
 /* ================================================================ helpers */
 
 static Rectangle inset(Rectangle r, float d) { return (Rectangle){ r.x + d, r.y + d, r.width - 2 * d, r.height - 2 * d }; }
@@ -273,7 +288,10 @@ void app_close_tab(int i) {
     if (i < 0 || i >= A.ntabs) return;
     Tab *t = &A.tabs[i];
     if (t->kind == TAB_PDF) pdf_close(t->pdf);
-    else video_close(t->video);
+    else {
+        if (PG.boost == t->video) PG.boost = NULL;
+        video_close(t->video);
+    }
     memmove(&A.tabs[i], &A.tabs[i + 1], sizeof(Tab) * (A.ntabs - i - 1));
     A.ntabs--;
     if (A.active >= A.ntabs) A.active = A.ntabs - 1;
@@ -501,6 +519,120 @@ static void step_speed(Video *v, int dir) {
     toast(false, "Speed %s", label);
 }
 
+/* ---------------------------------------------------------------- skipping and holding */
+
+#define SKIP_SECONDS 10.0
+#define HOLD_DELAY 0.4      // a press on the picture this long becomes a hold
+#define BOOST_SPEED 3.0     // playback speed while holding
+
+static void toggle_play(Video *v) {
+    video_playing(v) ? video_pause(v) : video_play(v);
+    A.last_activity = GetTime();
+}
+
+// Seeks by `seconds` (negative: back); skips in the same direction within a second add up on screen
+static void skip(Video *v, double seconds) {
+    double now = GetTime();
+    if (now - PG.skip_t > 1.0 || (PG.skip_total < 0) != (seconds < 0)) PG.skip_total = 0;
+    PG.skip_total += seconds;
+    PG.skip_t = now;
+    video_seek(v, video_time(v) + seconds);
+}
+
+static void start_boost(Video *v) {
+    PG.boost = v;
+    PG.boost_from = video_speed(v);
+    PG.boost_paused = !video_playing(v);
+    video_set_speed(v, BOOST_SPEED);   // not the remembered speed: this lasts only while held
+    if (PG.boost_paused) video_play(v);
+}
+
+static void end_boost(void) {
+    Video *v = PG.boost;
+    PG.boost = NULL;
+    if (!v) return;
+    if (fabs(video_speed(v) - BOOST_SPEED) < 0.01) video_set_speed(v, PG.boost_from);   // unless < or > changed it
+    if (PG.boost_paused) video_pause(v);
+}
+
+// Presses on the picture (left or right half): click, double click and hold
+static void picture_gestures(Rectangle pic, Video *v, bool blocked) {
+    double now = GetTime();
+    bool down = inp_down(MOUSE_BUTTON_LEFT);
+    if (PG.boost && (PG.boost != v || !down)) end_boost();
+    ui_register("item", "picture left", NULL, (Rectangle){ pic.x, pic.y, pic.width / 2, pic.height }, true);
+    ui_register("item", "picture right", NULL, (Rectangle){ pic.x + pic.width / 2, pic.y, pic.width / 2, pic.height }, true);
+
+    if (!blocked && ui_hover(pic) && inp_pressed(MOUSE_BUTTON_LEFT)) {
+        int side = inp_mouse().x < pic.x + pic.width / 2 ? -1 : 1;
+        if (PG.clicks > 0 && side == PG.click_side && now - PG.click_t < plat_double_click_interval()) {
+            // the second click of a double click undoes the first one's play/pause, then each skips
+            if (PG.clicks == 1) toggle_play(v);
+            PG.clicks++;
+            PG.click_t = now;
+            skip(v, side * SKIP_SECONDS);
+        } else {
+            PG.pressed = true;
+            PG.held = false;
+            PG.press_t = now;
+            PG.press_side = side;
+            PG.clicks = 0;
+        }
+    }
+    if (!PG.pressed) return;
+    if (!down) {
+        PG.pressed = false;
+        if (!PG.held) {   // a click: playback toggles at once, a second click may still turn it into a skip
+            toggle_play(v);
+            PG.clicks = 1;
+            PG.click_t = now;
+            PG.click_side = PG.press_side;
+        }
+    } else if (!PG.held && now - PG.press_t >= HOLD_DELAY) {
+        PG.held = true;
+        start_boost(v);
+    }
+}
+
+// Feedback drawn over the picture: "3x >>" while holding, the skipped seconds on their side
+static void draw_gesture_feedback(Rectangle pic, Video *v) {
+    if (PG.boost == v) {
+        Rectangle pill = { roundf(pic.x + pic.width / 2 - 40), pic.y + 18, 80, 30 };
+        ui_rounded(pill, 1.0f, (Color){ 0, 0, 0, 150 });
+        char label[16];
+        snprintf(label, sizeof(label), "%g\u00D7", BOOST_SPEED);
+        ui_text_in(F.bold, label, (Rectangle){ pill.x + 14, pill.y, 30, pill.height }, 0, WHITE);
+        ui_icon(ICON_PLAY, (Rectangle){ pill.x + 40, pill.y + 8, 14, 14 }, WHITE);
+        ui_icon(ICON_PLAY, (Rectangle){ pill.x + 49, pill.y + 8, 14, 14 }, WHITE);
+    }
+    double age = GetTime() - PG.skip_t;
+    if (age < 0.8 && PG.skip_total != 0) {
+        float a = (float)fmin(1, (0.8 - age) / 0.25);   // fades out over the last quarter second
+        bool back = PG.skip_total < 0;
+        Vector2 c = { roundf(pic.x + pic.width * (back ? 0.18f : 0.82f)), roundf(pic.y + pic.height / 2) };
+        ui_circle(c, 46, Fade(BLACK, 0.45f * a));
+        ui_icon(back ? ICON_REWIND : ICON_FORWARD, (Rectangle){ c.x - 15, c.y - 26, 30, 30 }, Fade(WHITE, a));
+        char label[32];
+        snprintf(label, sizeof(label), "%s%g s", back ? "\u2212" : "+", fabs(PG.skip_total));
+        ui_text_in(F.bold, label, (Rectangle){ c.x - 40, c.y + 6, 80, 20 }, 1, Fade(WHITE, a));
+    }
+}
+
+// A round-arrow button with "10" inside, like the skip buttons of iOS players
+static bool skip_button(Rectangle r, int dir) {
+    bool over = ui_hover(r);
+    if (over) ui_rounded(r, 0.3f, (Color){ 255, 255, 255, 26 });
+    Rectangle ic = { r.x + r.width / 2 - 13, r.y + r.height / 2 - 13, 26, 26 };
+    Color c = WHITE;
+    ui_icon(dir < 0 ? ICON_REWIND : ICON_FORWARD, ic, c);
+    ui_text_in(F.tiny, "10", (Rectangle){ ic.x, ic.y + 2, ic.width, ic.height }, 1, c);
+    if (over) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        ui_tooltip(dir < 0 ? "Back 10 s (\u2190, or double-click the left side)" : "Forward 10 s (\u2192, or double-click the right side)");
+    }
+    return ui_clicked(r, dir < 0 ? "Back 10 seconds" : "Forward 10 seconds");
+}
+
 static void handle_shortcuts(void) {
     bool text = ui_text_focused();
     Tab *t = app_active_tab();
@@ -508,10 +640,10 @@ static void handle_shortcuts(void) {
         if (inp_key_pressed(KEY_BACKSPACE)) app_go_back();
         if (t && t->kind == TAB_VIDEO) {
             Video *v = t->video;
-            double step = inp_key_down(KEY_LEFT_SHIFT) ? 30 : 5;
+            double step = inp_key_down(KEY_LEFT_SHIFT) ? 3 * SKIP_SECONDS : SKIP_SECONDS;
             if (inp_key_pressed(KEY_SPACE) || inp_key_pressed(KEY_K)) video_playing(v) ? video_pause(v) : video_play(v);
-            if (inp_key_pressed(KEY_LEFT) || inp_key_pressed(KEY_J)) video_seek(v, video_time(v) - step);
-            if (inp_key_pressed(KEY_RIGHT) || inp_key_pressed(KEY_L)) video_seek(v, video_time(v) + step);
+            if (inp_key_pressed(KEY_LEFT) || inp_key_repeat(KEY_LEFT) || inp_key_pressed(KEY_J)) skip(v, -step);
+            if (inp_key_pressed(KEY_RIGHT) || inp_key_repeat(KEY_RIGHT) || inp_key_pressed(KEY_L)) skip(v, step);
             if (inp_key_pressed(KEY_UP)) video_set_volume(v, video_volume(v) + 0.1f);
             if (inp_key_pressed(KEY_DOWN)) video_set_volume(v, video_volume(v) - 0.1f);
             // < and > as typed (they sit on different keys depending on the keyboard layout)
@@ -787,12 +919,9 @@ static void draw_video(Rectangle view, Video *v) {
 
     if (video_seeking(v)) ui_spinner((Vector2){ view.x + view.width / 2, view.y + view.height / 2 }, 18, T.text);
 
-    // clicking the picture toggles playback
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
-    if (!dismissed && !A.speed_menu && ui_clicked(pic, "video:toggle")) {
-        video_playing(v) ? video_pause(v) : video_play(v);
-        A.last_activity = GetTime();
-    }
+    picture_gestures(pic, v, dismissed || A.speed_menu);
+    draw_gesture_feedback(pic, v);
     if (!show) return;
 
     DrawRectangleGradientV((int)bar.x, (int)bar.y - 30, (int)bar.width, (int)bar.height + 30, BLANK, (Color){ 0, 0, 0, 200 });
@@ -817,6 +946,9 @@ static void draw_video(Rectangle view, Video *v) {
         ui_tooltip("Playback speed (< and >)");
     }
     if (ui_clicked(speed_btn, "Playback speed")) A.speed_menu = !A.speed_menu;
+
+    if (skip_button((Rectangle){ speed_btn.x - 74, cy, 34, 30 }, -1)) skip(v, -SKIP_SECONDS);
+    if (skip_button((Rectangle){ speed_btn.x - 38, cy, 34, 30 }, 1)) skip(v, SKIP_SECONDS);
 
     char vol[32];
     snprintf(vol, sizeof(vol), "Volume %d%%", (int)roundf(video_volume(v) * 100));

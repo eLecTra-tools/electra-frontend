@@ -151,6 +151,17 @@ void inp_inject_click(Vector2 p, int button) {
     if (f) { f->has_pos = true; f->pos = p; f->release = true; }
 }
 
+void inp_inject_press(Vector2 p) {
+    inp_inject_move(p);
+    SynFrame *f = push_frame();
+    if (f) { f->has_pos = true; f->pos = p; f->press = true; }
+}
+
+void inp_inject_release(void) {
+    SynFrame *f = push_frame();
+    if (f) f->release = true;
+}
+
 void inp_inject_drag(Vector2 from, Vector2 to, int steps) {
     if (steps < 1) steps = 1;
     inp_inject_move(from);

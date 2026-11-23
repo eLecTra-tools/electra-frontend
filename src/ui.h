@@ -20,7 +20,7 @@ typedef struct {
 } UIFont;
 
 typedef struct {
-    UIFont ui, bold, small, title, mono;
+    UIFont ui, bold, small, title, mono, tiny;   // tiny: 10 pt bold, for labels inside icons
 } Fonts;
 
 extern Theme T;
@@ -31,7 +31,8 @@ enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
 enum {
     ICON_NONE, ICON_FOLDER, ICON_PLUS, ICON_X, ICON_CHECK, ICON_PLAY, ICON_BACK,
     ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
-    ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO
+    ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO,
+    ICON_REWIND, ICON_FORWARD   // open circular arrows ("10" goes inside, drawn as text)
 };
 
 // Every interactive widget drawn in a frame is recorded so scripts can find and click it

@@ -98,6 +98,41 @@ expect active.speed == 1.5
 speed 1
 expect active.speed == 1
 
+# skipping: arrows, the two buttons, double-clicking a side (more clicks, more seconds)
+seek 15
+key right
+expect active.time >= 24.9
+expect active.time <= 25.1
+key left
+key left
+expect active.time >= 4.9
+expect active.time <= 5.1
+click "Forward 10 seconds"
+expect active.time >= 14.9
+click "Back 10 seconds"
+expect active.time <= 5.1
+dblclick "picture right"
+expect active.time >= 14.9
+expect active.time <= 15.1
+expect active.playing == false
+click "picture right"
+expect active.time >= 24.9
+expect active.playing == false
+wait 800
+# a single click still plays and pauses
+click "picture left"
+expect active.playing == true
+pause
+# holding plays at 3x until released; the chosen speed comes back
+press "picture right"
+wait 700
+expect active.speed == 3
+expect active.playing == true
+screenshot shot_hold.png
+release
+expect active.speed == 1
+expect active.playing == false
+
 # ---- minimal (Preview-like) mode
 sidebar hide
 expect sidebar == false

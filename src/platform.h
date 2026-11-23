@@ -47,5 +47,7 @@ void plat_wait_events(double seconds, float content_w, float content_h);
 void plat_on_live_resize(void *native_window, void (*draw)(void));
 // App icon: Dock and app switcher on macOS, the window icon elsewhere
 void plat_set_app_icon(Image img);
+// Longest gap between the clicks of a double click, in seconds (the user's system setting on macOS)
+double plat_double_click_interval(void);
 
 #endif
