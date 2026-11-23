@@ -25,7 +25,12 @@ void rs_add(Resampler *r, double t, double dx, double dy) {
         r->ox = r->cx;
         r->oy = r->cy;
         push(r, t - FIRST_STEP);
+    } else if (r->waited > 0) {
+        // the gesture went on: frames really had to wait this long for it, so sample at least that far back
+        r->lag = fmax(r->lag, r->waited + 0.002);
     }
+    r->waited = 0;
+    if (r->lag <= 0) r->lag = 0.012;   // the first gesture: about one trackpad event
     if (t < r->t[r->head]) t = r->t[r->head];   // never let time run backwards
     r->cx += dx;
     r->cy += dy;
@@ -43,9 +48,11 @@ void rs_take(Resampler *r, double now, double *dx, double *dy) {
     double newest = r->t[r->head], age = now - newest;
     // Sample as far back as events have been arriving late (spacing plus delivery delay), so the
     // sample point nearly always falls between two received events. The lag must stay steady:
-    // any change shifts the sample points and shows up as a speed change. So it rises at once
-    // when events turn out later than allowed (no worse than holding still), then shrinks slowly.
-    if (age >= 0 && age < GAP) r->lag = fmax(r->lag * 0.9995, age + 0.002);
+    // any change shifts the sample points and shows up as a speed change. So it rises as soon as the
+    // next event shows that frames waited longer than allowed, then shrinks slowly. Waiting after the
+    // last event of a gesture doesn't count: it would hold the lag at its maximum for many seconds.
+    if (age >= 0 && age < GAP) r->waited = fmax(r->waited, age);
+    r->lag *= 0.9995;
     double lag = fmin(fmax(r->lag, MIN_LAG), MAX_LAG);
     double s = now - lag, px, py;
     if (s >= newest) {
@@ -71,3 +78,16 @@ void rs_take(Resampler *r, double now, double *dx, double *dy) {
 }
 
 bool rs_pending(const Resampler *r) { return fabs(r->cx - r->ox) > 0.01 || fabs(r->cy - r->oy) > 0.01; }
+
+double fc_tick(FrameClock *c, double now, double period) {
+    double gap = now - c->last;
+    c->last = now;
+    if (c->t <= 0 || gap > 0.05 || gap < 0) return c->t = now;   // first frame, or after an idle wait
+    double pred = c->t + period, err = now - pred;
+    if (err > period * 0.5) {   // late: refreshes went by without a frame (or the display runs slower)
+        pred += floor(err / period + 0.5) * period;
+        err = now - pred;
+    }
+    if (err < -period * 2) return c->t = now;   // far ahead of real time: lost track
+    return c->t = pred + err * 0.1;   // in phase with the real start times on average
+}

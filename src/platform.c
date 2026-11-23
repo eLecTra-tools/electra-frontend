@@ -49,6 +49,7 @@ enum { PHASE_BEGAN = 1, PHASE_STATIONARY = 2, PHASE_CHANGED = 4, PHASE_MAY_BEGIN
 static struct {
     double dx, dy;               // mouse wheel: applied as it comes
     Resampler scroll, magnify;   // trackpad: resampled to the frame clock (see resample.h)
+    FrameClock clock;
     bool precise;
     unsigned long phase, momentum;
 } G;
@@ -94,7 +95,9 @@ bool plat_gestures_install(void) {
 }
 
 void plat_gestures_take(PlatGestures *out) {
-    double now = uptime(), sx, sy, mag, unused;
+    id screen = MSG(id, (id)objc_getClass("NSScreen"), "mainScreen");
+    long fps = screen ? MSG(long, screen, "maximumFramesPerSecond") : 60;   // 120 on ProMotion
+    double now = fc_tick(&G.clock, uptime(), 1.0 / (fps > 0 ? fps : 60)), sx, sy, mag, unused;
     rs_take(&G.scroll, now, &sx, &sy);
     rs_take(&G.magnify, now, &mag, &unused);
     bool touching = G.phase & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED | PHASE_MAY_BEGIN);

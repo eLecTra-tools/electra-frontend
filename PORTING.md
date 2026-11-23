@@ -76,6 +76,10 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   and `CLOCK_UPTIME_RAW` (`clock_gettime_nsec_np`, macOS only). Elsewhere wheel deltas are summed per
   frame, which judders when events and frames run at different rates; a port needs event timestamps
   (libinput/Wayland provide them; Windows `GetMessageTime`) in the same clock as the frame time.
+- Samples are taken at a steady frame clock (`fc_tick`), not at the time each frame starts: with
+  OpenGL on macOS the swap returns unevenly (frames start 5 and 12 ms apart at 120 Hz while the
+  display shows one per 8.3 ms). The refresh period comes from `NSScreen.maximumFramesPerSecond`;
+  a port passes its display's rate (GLFW `glfwGetVideoMode` refresh rate, DXGI on Windows).
 - Mouse-wheel notches glide (eased in `pdfview.c`) on every platform.
 - Frame pacing relies on vsync (no software limiter during gestures); this is fine on macOS. On Linux
   without a compositor and on some Windows drivers, vsync may not throttle.

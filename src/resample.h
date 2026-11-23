@@ -19,10 +19,24 @@ typedef struct {
     double cx, cy;                               // everything received
     double ox, oy;                               // everything handed out
     double lag;                                  // how far in the past to sample (seconds)
+    double waited;                               // longest a frame has waited past the newest event
 } Resampler;
 
 void rs_add(Resampler *r, double t, double dx, double dy);   // an event that happened at time t
 void rs_take(Resampler *r, double now, double *dx, double *dy);   // the motion for a frame at `now`
 bool rs_pending(const Resampler *r);   // received motion not handed out yet
+
+// The time a frame will be shown, for sampling motion. Frames are shown one per display refresh, but
+// the loop does not start them evenly: with OpenGL on macOS the buffer swap returns early or late,
+// so starts come e.g. 5 and 12 ms apart at 120 Hz. Sampling at the start time would move content by
+// 0.6x and 1.4x of a refresh in turn. This clock advances by whole refresh periods instead, slowly
+// pulled toward the real start times, and starts over after idle gaps.
+typedef struct {
+    double t;   // the last frame's time (0: not started)
+    double last;   // the last real start time
+} FrameClock;
+
+// Once per frame, with the real time and the display's refresh period; returns the frame's time
+double fc_tick(FrameClock *c, double now, double period);
 
 #endif

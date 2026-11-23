@@ -134,6 +134,32 @@ static void test_runner(const char *fake) {
 // A trackpad flick: finger events at ~90 Hz with jittery spacing, then momentum events at 60 Hz
 // with decaying speed, each delivered 2 ms after it happened. Frames run at 120 Hz and take what
 // has arrived. Summing per frame judders; the resampler must move evenly and lose nothing.
+// Frames shown every 8.33 ms but started 5 and 12 ms apart (the macOS OpenGL swap): the frame clock
+// must step evenly; late frames skip whole refreshes; an idle wait starts over at the real time.
+static void test_frame_clock(void) {
+    const double P = 1.0 / 120;
+    FrameClock c = { 0 };
+    double now = 100, prev = fc_tick(&c, now, P), worst = 0;
+    for (int i = 1; i < 240; i++) {
+        now += (i % 2) ? 0.005 : 2 * P - 0.005;
+        double t = fc_tick(&c, now, P);
+        if (i > 20) worst = fmax(worst, fabs((t - prev) - P));
+        CHECK(fabs(t - now) < P);   // never far from the real time
+        prev = t;
+    }
+    CHECK(worst < 0.0008);   // even steps (the starts are 3.3 ms off)
+    // a 60 Hz display (or every other refresh missed) with a 120 Hz period: steps of two refreshes
+    for (int i = 0; i < 60; i++) {
+        now += 2 * P;
+        double t = fc_tick(&c, now, P);
+        if (i > 10) CHECK(fabs((t - prev) - 2 * P) < 0.0005);
+        prev = t;
+    }
+    // an idle wait: the clock restarts at the real time
+    now += 0.5;
+    CHECK(fc_tick(&c, now, P) == now);
+}
+
 static void test_resample(void) {
     enum { MAXE = 512, MAXF = 1024 };
     static double et[MAXE], ed[MAXE], out[MAXF], naive[MAXF], ft[MAXF];
@@ -209,6 +235,7 @@ int main(int argc, char **argv) {
     test_links();
     test_script();
     test_resample();
+    test_frame_clock();
     if (argc > 1) test_runner(argv[1]);
     printf(failures ? "%d check(s) failed\n" : "all checks passed\n", failures);
     return failures != 0;
