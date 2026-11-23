@@ -71,6 +71,8 @@ TEST_CFLAGS := -std=gnu11 -g -O1 -fno-omit-frame-pointer $(WARN) $(INCLUDES)
 CORE_SRC    := tests/test_core.c src/links.c src/runner.c src/script.c
 VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
+# video stored ~1 s ahead of its audio in the file, like real lecture recordings
+TEST_AHEAD  := build/test_video_ahead.mp4
 
 define unit_tests
 build/test_core$(1): $(CORE_SRC) $(wildcard src/*.h) | build
@@ -86,17 +88,21 @@ $(TEST_VIDEO): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \
 	    -t 4 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest $@
 
-test: build/test_core build/test_vdec $(TEST_VIDEO)
+$(TEST_AHEAD): | build
+	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=32000 \
+	    -t 4 -c:v libx264 -g 100 -pix_fmt yuv420p -c:a aac -shortest -chunk_duration 1000000 $@
+
+test: build/test_core build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD)
 	./build/test_core $(CURDIR)/tests/fake_electra.sh
-	./build/test_vdec $(TEST_VIDEO)
+	./build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD)
 
-test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO)
+test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
 	$(SAN_ENV) ./build/test_core_asan $(CURDIR)/tests/fake_electra.sh
-	$(SAN_ENV) ./build/test_vdec_asan $(TEST_VIDEO)
+	$(SAN_ENV) ./build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
 
-test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO)
+test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
-	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO)
+	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 
 test-all: test test-asan test-tsan
 

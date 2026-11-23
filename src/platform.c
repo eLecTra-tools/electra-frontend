@@ -39,10 +39,51 @@ void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, 
     id dark = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSAppearance"), sel_registerName("appearanceNamed:"), name);
     if (dark) ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setAppearance:"), dark);
 }
+// AppKit event types, masks and phases (NSEvent.h)
+enum { NS_SCROLL_WHEEL = 22, NS_MAGNIFY = 30 };
+enum { PHASE_BEGAN = 1, PHASE_STATIONARY = 2, PHASE_CHANGED = 4, PHASE_MAY_BEGIN = 32 };
+
+// Written by the event monitor and read by plat_gestures_take, both on the main thread
+static struct {
+    double dx, dy, magnify;
+    bool precise;
+    unsigned long phase, momentum;
+} G;
+
+#define MSG(ret, obj, sel) ((ret (*)(id, SEL))objc_msgSend)((obj), sel_registerName(sel))
+
+bool plat_gestures_install(void) {
+    id (^handler)(id) = ^id(id ev) {
+        unsigned long type = MSG(unsigned long, ev, "type");
+        if (type == NS_SCROLL_WHEEL) {
+            G.dx += MSG(double, ev, "scrollingDeltaX");
+            G.dy += MSG(double, ev, "scrollingDeltaY");
+            G.precise = MSG(BOOL, ev, "hasPreciseScrollingDeltas");
+            G.phase = MSG(unsigned long, ev, "phase");
+            G.momentum = MSG(unsigned long, ev, "momentumPhase");
+        } else if (type == NS_MAGNIFY) {
+            G.magnify += MSG(double, ev, "magnification");
+        }
+        return ev;   // the event still reaches the window as usual
+    };
+    unsigned long long mask = (1ULL << NS_SCROLL_WHEEL) | (1ULL << NS_MAGNIFY);
+    id monitor = ((id (*)(id, SEL, unsigned long long, id))objc_msgSend)(
+        (id)objc_getClass("NSEvent"), sel_registerName("addLocalMonitorForEventsMatchingMask:handler:"), mask, (id)handler);
+    return monitor != NULL;
+}
+
+void plat_gestures_take(PlatGestures *out) {
+    bool touching = G.phase & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED | PHASE_MAY_BEGIN);
+    bool coasting = G.momentum & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED);
+    *out = (PlatGestures){ (float)G.dx, (float)G.dy, (float)G.magnify, G.precise, touching || coasting };
+    G.dx = G.dy = G.magnify = 0;
+}
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
 }
+bool plat_gestures_install(void) { return false; }
+void plat_gestures_take(PlatGestures *out) { *out = (PlatGestures){ 0 }; }
 #endif
 
 #ifdef _WIN32

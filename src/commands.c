@@ -148,6 +148,17 @@ static void state_json(SB *sb) {
     sb_printf(sb, ",\"sidebar\":%s,\"window\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":", A.sidebar_open ? "true" : "false",
               (int)pos.x, (int)pos.y, GetScreenWidth(), GetScreenHeight());
     sb_json_num(sb, A.dpi);
+    sb_printf(sb, ",\"refresh\":%d", GetMonitorRefreshRate(GetCurrentMonitor()));
+    float sum = 0, worst = 0;
+    int n = A.frame_i < 120 ? A.frame_i : 120;
+    for (int i = 0; i < n; i++) {
+        sum += A.frame_ms[i];
+        worst = fmaxf(worst, A.frame_ms[i]);
+    }
+    sb_puts(sb, ",\"frame_ms\":");
+    sb_json_num(sb, n ? sum / n : 0);
+    sb_puts(sb, ",\"frame_ms_max\":");
+    sb_json_num(sb, worst);
     sb_puts(sb, "},\"library\":{\"path\":");
     sb_json_str(sb, A.library);
     sb_printf(sb, ",\"count\":%d,\"entries\":[", A.nlib);
@@ -229,6 +240,7 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "pages")) return OUT("%d", pdf_page_count(t->pdf));
             if (!strcmp(k, "zoom")) return OUT("%.4f", pdf_zoom(t->pdf));
             if (!strcmp(k, "fit")) return OUT("%s", pdf_is_fit_width(t->pdf) ? "true" : "false");
+            if (!strcmp(k, "scroll")) return OUT("%.1f", pdf_scroll(t->pdf));
         } else {
             if (!strcmp(k, "time")) return OUT("%.3f", video_time(t->video));
             if (!strcmp(k, "duration")) return OUT("%.3f", video_duration(t->video));
@@ -413,11 +425,25 @@ static int c_drag(SB *out) {
 static int c_scroll(SB *out) {
     if (P.phase == 0) {
         double dy = -3, x, y;
-        if (has_arg(1) && !parse_double(arg(1), &dy)) return fail(out, "usage: scroll [dy] [x y]   (negative = down)");
+        if (has_arg(1) && !parse_double(arg(1), &dy)) return fail(out, "usage: scroll [notches] [x y]   (negative = down)");
         Rectangle m = main_center_rect();
         P.target = (Vector2){ m.x + m.width / 2, m.y + m.height / 2 };
         if (P.argc == 4 && parse_double(arg(2), &x) && parse_double(arg(3), &y)) P.target = (Vector2){ (float)x, (float)y };
         inp_inject_wheel(P.target, (float)dy);
+        P.phase = 1;
+        return C_WAIT;
+    }
+    return wait_input(out);
+}
+
+static int c_pinch(SB *out) {
+    if (P.phase == 0) {
+        double amount, x, y;
+        if (!parse_double(arg(1), &amount)) return fail(out, "usage: pinch <amount> [x y]   (0.1 zooms in 10%, -0.1 out)");
+        Rectangle m = main_center_rect();
+        P.target = (Vector2){ m.x + m.width / 2, m.y + m.height / 2 };
+        if (P.argc == 4 && parse_double(arg(2), &x) && parse_double(arg(3), &y)) P.target = (Vector2){ (float)x, (float)y };
+        inp_inject_magnify(P.target, (float)amount);
         P.phase = 1;
         return C_WAIT;
     }
@@ -863,7 +889,8 @@ static const struct {
     { "click", c_click, "click <label> | <x> <y>    click a widget (\"kind:label\" narrows) or a point" },
     { "move", c_move, "move <label> | <x> <y>     hover (tooltips appear)" },
     { "drag", c_drag, "drag <x1> <y1> <x2> <y2>" },
-    { "scroll", c_scroll, "scroll [dy] [x y]          mouse wheel, negative scrolls down" },
+    { "scroll", c_scroll, "scroll [notches] [x y]     mouse wheel (40 pt per notch), negative scrolls down" },
+    { "pinch", c_pinch, "pinch <amount> [x y]       trackpad pinch: 0.1 zooms in 10%" },
     { "key", c_key, "key <name> [cmd] [shift] [alt]" },
     { "type", c_type, "type <text>                into the focused field" },
     { "view", c_view, "view library|new" },

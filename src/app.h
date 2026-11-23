@@ -58,6 +58,8 @@ typedef struct {
     char toast[512];
     double toast_until;
     bool toast_error;
+    float frame_ms[120];     // recent frame times, for `state`
+    int frame_i;
     char llm[64];
     char window_title[600];
 } App;

@@ -26,6 +26,8 @@ bool vdec_take_frame(VDec *d, double clock, bool force, unsigned char *rgba, dou
 // Reads up to `frames` stereo frames; returns how many were available.
 int vdec_read_audio(VDec *d, float *out, int frames);
 // Presentation time of the next audio sample; false while the buffer is empty.
+// Drops buffered audio before `until`: keeps the decoder going for a video playing silently.
+void vdec_skip_audio(VDec *d, double until);
 bool vdec_audio_clock(VDec *d, double *t);
 
 void vdec_seek(VDec *d, double t);

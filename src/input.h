@@ -16,8 +16,12 @@ Vector2 inp_mouse(void);
 bool inp_pressed(int button);
 bool inp_released(int button);
 bool inp_down(int button);
-float inp_wheel(void);
-Vector2 inp_wheel_v(void);
+// Scrolling in points for this frame; positive y moves the content down (towards the top).
+// On macOS these are AppKit's own deltas, so speed and momentum match native apps.
+Vector2 inp_scroll(void);
+bool inp_scroll_precise(void);   // trackpad-like device: scroll 1:1, rubber-band at the edges
+bool inp_scroll_active(void);    // fingers on the trackpad or momentum still running
+float inp_magnify(void);         // pinch this frame: zoom by (1 + value)
 bool inp_key_pressed(int key);
 bool inp_key_repeat(int key);
 bool inp_key_down(int key);
@@ -28,7 +32,8 @@ bool inp_mod(void);           // Cmd (macOS) or Ctrl held
 void inp_inject_move(Vector2 p);
 void inp_inject_click(Vector2 p, int button);
 void inp_inject_drag(Vector2 from, Vector2 to, int steps);
-void inp_inject_wheel(Vector2 p, float dy);
+void inp_inject_wheel(Vector2 p, float dy);   // dy in wheel notches (positive scrolls up)
+void inp_inject_magnify(Vector2 p, float amount);
 void inp_inject_key(int key, bool cmd, bool shift, bool alt);
 void inp_inject_text(const char *utf8);
 bool inp_queue_empty(void);

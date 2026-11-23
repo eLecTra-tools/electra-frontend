@@ -556,7 +556,7 @@ static void draw_sidebar(Rectangle r) {
 
     const float item_h = 32;
     float content = A.nlib * (item_h + 2);
-    if (ui_hover(list)) A.lib_scroll -= inp_wheel() * 32;
+    if (ui_hover(list)) A.lib_scroll -= inp_scroll().y;
     A.lib_scroll = fmaxf(0, fminf(A.lib_scroll, content - list.height));
     if (content <= list.height) A.lib_scroll = 0;
 
@@ -848,7 +848,7 @@ static void draw_video_list(Rectangle box) {
     }
     const float ih = 28;
     float content = A.nvideos * ih + 8;
-    if (ui_hover(box)) A.videos_scroll -= inp_wheel() * 28;
+    if (ui_hover(box)) A.videos_scroll -= inp_scroll().y;
     A.videos_scroll = fmaxf(0, fminf(A.videos_scroll, content - box.height));
     if (content <= box.height) A.videos_scroll = 0;
 
@@ -1011,9 +1011,9 @@ static void draw_log(Rectangle r) {
     float content = n * lh;
     float max_scroll = fmaxf(0, content - in.height);
     if (ui_hover(r)) {
-        float wheel = inp_wheel();
-        if (wheel != 0) {
-            A.log_scroll -= wheel * lh * 3;
+        float dy = inp_scroll().y;
+        if (dy != 0) {
+            A.log_scroll -= dy;
             A.log_follow = A.log_scroll >= max_scroll - 1;
         }
     }
@@ -1085,7 +1085,7 @@ static void draw_progress(Rectangle c) {
         float content = run->nvideos * (ch + gap);
         float avail = fminf(content, (c.y + c.height - y) * 0.45f);
         Rectangle area = { c.x, y, c.width, avail };
-        if (ui_hover(area)) A.cards_scroll -= inp_wheel() * 40;
+        if (ui_hover(area)) A.cards_scroll -= inp_scroll().y;
         A.cards_scroll = fmaxf(0, fminf(A.cards_scroll, content - avail));
         BeginScissorMode((int)area.x - 2, (int)area.y, (int)area.width + 4, (int)area.height);
         for (int i = 0; i < run->nvideos; i++) {
@@ -1281,6 +1281,8 @@ int main(int argc, char **argv) {
 
     int frame = 0;
     bool quit = false;
+    int cur_fps = 60;
+    double last_motion = -10;
     while (!quit && !WindowShouldClose()) {
         float dpi = GetWindowScaleDPI().x;
         if (fabsf(dpi - A.dpi) > 0.01f) {   // moved to a screen with a different scale
@@ -1288,9 +1290,18 @@ int main(int argc, char **argv) {
             ui_load_fonts(dpi);
             A.dpi = dpi;
         }
+        A.frame_ms[A.frame_i++ % 120] = GetFrameTime() * 1000;
         control_poll();
         cmd_frame_begin();
         inp_begin_frame();
+
+        // While scrolling or zooming, let vsync alone pace frames at the display's rate (120 Hz on
+        // ProMotion); a software limiter on top makes frames miss vsync slots and judder. Otherwise
+        // 60 fps, which divides common refresh rates evenly.
+        Vector2 sc = inp_scroll();
+        if (sc.x != 0 || sc.y != 0 || inp_magnify() != 0 || inp_scroll_active()) last_motion = GetTime();
+        int fps = GetTime() - last_motion < 1.0 ? 0 : 60;
+        if (fps != cur_fps) SetTargetFPS(cur_fps = fps);
 
         runner_poll(&A.run);
         if (A.was_running && !A.run.running) on_job_finished();

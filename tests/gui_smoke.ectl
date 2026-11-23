@@ -18,6 +18,23 @@ links
 move "link:slides.pdf"
 expect tooltip ~ "Open slide 2"
 
+# scrolling: 40 pt per wheel notch, pinch zooms, Page Down eases to the next page
+expect active.scroll == 0
+scroll -2
+idle
+expect active.scroll == 80
+pinch 0.25
+idle
+expect active.fit == false
+expect active.zoom > 1.9
+zoom fit
+key pagedown
+idle
+expect active.scroll > 600
+key home
+idle
+expect active.scroll == 0
+
 # internal link jumps to page 2, back returns
 link "Go to page"
 idle

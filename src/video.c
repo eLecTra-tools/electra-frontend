@@ -113,6 +113,8 @@ void video_update(Video *v) {
             double drift = ac - v->clock;
             if (fabs(drift) > 0.3) v->clock = ac;
             else v->clock += drift * 0.05;
+        } else if (!audible && vdec_has_audio(v->dec)) {
+            vdec_skip_audio(v->dec, v->clock);   // nobody plays it: don't let it fill up and stall decoding
         }
     }
 

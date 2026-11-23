@@ -1,5 +1,6 @@
 // input.c - Mouse/keyboard access for widgets, with synthetic events for scripting
 #include "input.h"
+#include "platform.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -7,12 +8,13 @@
 
 #define MAX_FRAMES 256
 #define MAX_CHARS 64
+#define LINE_PTS 40.0f   // one wheel notch where the toolkit only reports notches
 
 typedef struct {
     bool has_pos;
     Vector2 pos;
     bool press, release, down;   // left button
-    float wheel;
+    float wheel, magnify;
     int key;                     // pressed this frame
     bool cmd, shift, alt;
     int chars[MAX_CHARS];
@@ -29,6 +31,8 @@ static bool override_pos;        // mouse position comes from the last synthetic
 static Vector2 syn_pos;
 static int char_idx;
 static bool exclusive;           // scripted runs: ignore the real mouse and keyboard
+static bool native_gestures;     // the platform reports scroll/pinch itself (macOS)
+static PlatGestures gest;        // real gestures of this frame
 
 void inp_set_exclusive(bool on) {
     exclusive = on;
@@ -36,6 +40,18 @@ void inp_set_exclusive(bool on) {
 }
 
 void inp_begin_frame(void) {
+    static bool installed;
+    if (!installed) {
+        installed = true;
+        native_gestures = plat_gestures_install();
+    }
+    if (native_gestures) {
+        plat_gestures_take(&gest);
+    } else {
+        Vector2 w = GetMouseWheelMoveV();
+        gest = (PlatGestures){ w.x * LINE_PTS, w.y * LINE_PTS, 0, false, false };
+    }
+    if (exclusive) gest = (PlatGestures){ 0 };
     char_idx = 0;
     cur_active = false;
     memset(&cur, 0, sizeof(cur));
@@ -82,15 +98,15 @@ bool inp_down(int b) {
     return !exclusive && IsMouseButtonDown(b);
 }
 
-float inp_wheel(void) {
-    if (cur_active && cur.wheel != 0) return cur.wheel;
-    return exclusive ? 0 : GetMouseWheelMove();
+Vector2 inp_scroll(void) {
+    if (cur_active && cur.wheel != 0) return (Vector2){ 0, cur.wheel * LINE_PTS };
+    return (Vector2){ gest.dx, gest.dy };
 }
 
-Vector2 inp_wheel_v(void) {
-    if (cur_active && cur.wheel != 0) return (Vector2){ 0, cur.wheel };
-    return exclusive ? (Vector2){ 0, 0 } : GetMouseWheelMoveV();
-}
+bool inp_scroll_precise(void) { return !(cur_active && cur.wheel != 0) && gest.precise; }
+bool inp_scroll_active(void) { return gest.active; }
+
+float inp_magnify(void) { return (cur_active && cur.magnify != 0) ? cur.magnify : gest.magnify; }
 
 bool inp_key_pressed(int key) {
     if (cur_active && cur.key == key) return true;
@@ -148,6 +164,11 @@ void inp_inject_drag(Vector2 from, Vector2 to, int steps) {
     if (f) { f->has_pos = true; f->pos = to; f->release = true; }
 }
 
+void inp_inject_magnify(Vector2 p, float amount) {
+    SynFrame *f = push_frame();
+    if (f) { f->has_pos = true; f->pos = p; f->magnify = amount; }
+}
+
 void inp_inject_wheel(Vector2 p, float dy) {
     SynFrame *f = push_frame();
     if (f) { f->has_pos = true; f->pos = p; f->wheel = dy; }
@@ -183,7 +204,7 @@ int inp_key_from_name(const char *name) {
         { "enter", KEY_ENTER }, { "return", KEY_ENTER }, { "escape", KEY_ESCAPE }, { "esc", KEY_ESCAPE },
         { "space", KEY_SPACE }, { "tab", KEY_TAB }, { "backspace", KEY_BACKSPACE }, { "delete", KEY_DELETE },
         { "left", KEY_LEFT }, { "right", KEY_RIGHT }, { "up", KEY_UP }, { "down", KEY_DOWN },
-        { "home", KEY_HOME }, { "end", KEY_END }, { "pageup", KEY_PAGE_UP }, { "pagedown", KEY_PAGE_DOWN },
+        { "home", KEY_HOME }, { "end", KEY_END }, { "pageup", KEY_PAGE_UP }, { "pagedown", KEY_PAGE_DOWN }, { "page_up", KEY_PAGE_UP }, { "page_down", KEY_PAGE_DOWN },
         { "plus", KEY_EQUAL }, { "equal", KEY_EQUAL }, { "minus", KEY_MINUS }, { "[", KEY_LEFT_BRACKET },
         { "]", KEY_RIGHT_BRACKET }, { "\\", KEY_BACKSLASH }, { "backslash", KEY_BACKSLASH }, { ",", KEY_COMMA },
         { ".", KEY_PERIOD }, { "/", KEY_SLASH },

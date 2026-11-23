@@ -20,6 +20,19 @@ bool plat_dialog_result(int *tag, char *out, int outlen);
 
 void plat_config_dir(char *out, int outlen);
 
+// Native scroll and pinch input, accumulated between plat_gestures_take() calls. On macOS this reads
+// AppKit events directly: exact point deltas (trackpad momentum included), whether the device is
+// precise (trackpad / Magic Mouse) and whether a gesture is still in progress.
+typedef struct {
+    float dx, dy;        // points; positive dy moves the content down (scrolls towards the top)
+    float magnify;       // pinch: zoom by (1 + magnify)
+    bool precise;        // last scroll came from a trackpad-like device
+    bool active;         // fingers on the trackpad or momentum still running
+} PlatGestures;
+
+bool plat_gestures_install(void);   // false where unsupported: use the toolkit's wheel instead
+void plat_gestures_take(PlatGestures *out);
+
 // Blends the native title bar into the app: transparent, painted with the given sRGB color, dark
 // appearance. `native_window` is raylib's GetWindowHandle(). No-op outside macOS.
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b);

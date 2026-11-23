@@ -95,6 +95,39 @@ static void test_playback(const char *path) {
     free(rgba);
 }
 
+// The player's clock follows the audio device, so frames are only taken once their audio has been
+// played. Files that store video ahead of the matching audio (common: encoder lookahead) must not
+// make the decoder stop at a full frame queue before it reaches that audio.
+static void test_audio_master(const char *path) {
+    char err[256];
+    VDec *d = vdec_open(path, 48000, err, sizeof(err));
+    CHECK(d != NULL);
+    if (!d) return;
+    unsigned char *rgba = malloc(320 * 240 * 4);
+    AudioReader a = { .d = d };
+    pthread_t th;
+    pthread_create(&th, NULL, audio_thread, &a);
+
+    const int steps = 75;   // 0.75 s of wall time = 3 s of media at 4x
+    int frames = 0;
+    double ac, pts;
+    for (int step = 0; step < steps; step++) {
+        if (vdec_audio_clock(d, &ac)) {
+            while (vdec_take_frame(d, ac, false, rgba, &pts)) frames++;
+        }
+        usleep(10000);
+    }
+    atomic_store(&a.stop, true);
+    pthread_join(th, NULL);
+    long expected = steps * 1920L;
+    CHECK(atomic_load(&a.frames_read) > expected * 0.8);   // audio kept flowing
+    CHECK(frames > 3.0 * 25 * 0.6);                      // and video followed it
+    if (atomic_load(&a.frames_read) <= expected * 0.8)
+        printf("  audio starved: %ld of %ld samples\n", (long)atomic_load(&a.frames_read), expected);
+    vdec_close(d);
+    free(rgba);
+}
+
 // Closing while the decoder thread is blocked on full buffers must not hang
 static void test_close_while_blocked(const char *path) {
     char err[256];
@@ -117,12 +150,15 @@ static void test_errors(void) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <test-video>\n", argv[0]);
+        fprintf(stderr, "usage: %s <test-video>...\n", argv[0]);
         return 2;
     }
     test_errors();
-    test_playback(argv[1]);
-    test_close_while_blocked(argv[1]);
+    for (int i = 1; i < argc; i++) {
+        test_playback(argv[i]);
+        test_audio_master(argv[i]);
+        test_close_while_blocked(argv[i]);
+    }
     printf(failures ? "vdec: %d check(s) failed\n" : "vdec: all checks passed\n", failures);
     return failures != 0;
 }

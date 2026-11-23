@@ -17,6 +17,7 @@
 #define VQ 5                 // decoded frames buffered ahead of the playhead
 #define AUDIO_SECONDS 2      // audio ring capacity
 #define MAX_SIDE 1920        // larger videos are scaled down to this width
+#define MAX_PENDING 1024     // demuxed video packets waiting for queue space (~40 s at 25 fps)
 
 struct VDec {
     AVFormatContext *fmt;
@@ -47,6 +48,12 @@ struct VDec {
 
     float *conv;             // resampler output, decoder thread only
     int conv_cap;
+
+    // Video packets read ahead of the decoded-frame queue, decoder thread only. Files often store
+    // video a second or more ahead of the matching audio: parking those packets lets the reader
+    // reach the audio instead of starving it while the frame queue is full.
+    AVPacket *pending[MAX_PENDING];
+    int pend_head, pend_count;
 };
 
 static double ts_seconds(VDec *d, int64_t ts, AVRational tb) {
@@ -161,13 +168,32 @@ static void decode_packet(VDec *d, AVCodecContext *c, AVPacket *pkt, AVFrame *f,
     }
 }
 
+static void drop_pending(VDec *d) {
+    while (d->pend_count > 0) {
+        av_packet_free(&d->pending[d->pend_head]);
+        d->pend_head = (d->pend_head + 1) % MAX_PENDING;
+        d->pend_count--;
+    }
+}
+
 static void *decode_main(void *arg) {
     VDec *d = arg;
     AVPacket *pkt = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
+    bool read_eof = false;   // demuxer exhausted; pending packets may remain
     for (;;) {
         pthread_mutex_lock(&d->lock);
-        while (!d->quit && !d->seek_req && d->eof) pthread_cond_wait(&d->wake, &d->lock);
+        bool vspace, aroom;
+        for (;;) {
+            vspace = d->vq_count < VQ;
+            // keep reading while at least 1/4 s of the audio ring is free, so a push never blocks for long
+            aroom = !d->actx || d->ring_count <= d->ring_cap - d->rate / 4;
+            bool can_decode = d->pend_count > 0 && vspace;
+            bool can_read = !read_eof && (d->pend_count == 0 || (aroom && d->pend_count < MAX_PENDING));
+            bool can_drain = read_eof && d->pend_count == 0 && !d->eof;
+            if (d->quit || d->seek_req || can_decode || can_read || can_drain) break;
+            pthread_cond_wait(&d->wake, &d->lock);
+        }
         if (d->quit) {
             pthread_mutex_unlock(&d->lock);
             break;
@@ -176,6 +202,8 @@ static void *decode_main(void *arg) {
             double t = d->seek_to;
             d->seek_req = false;
             pthread_mutex_unlock(&d->lock);
+            drop_pending(d);
+            read_eof = false;
             int64_t ts = (int64_t)((t + d->start) * AV_TIME_BASE);
             avformat_seek_file(d->fmt, -1, INT64_MIN, ts, ts, 0);   // nearest keyframe at or before ts
             avcodec_flush_buffers(d->vctx);
@@ -186,7 +214,15 @@ static void *decode_main(void *arg) {
         unsigned serial = d->serial;
         pthread_mutex_unlock(&d->lock);
 
-        if (av_read_frame(d->fmt, pkt) < 0) {   // end of file: drain the decoders
+        if (d->pend_count > 0 && vspace) {   // decoded frames are needed soonest
+            AVPacket *p = d->pending[d->pend_head];
+            d->pend_head = (d->pend_head + 1) % MAX_PENDING;
+            d->pend_count--;
+            decode_packet(d, d->vctx, p, frame, serial);
+            av_packet_free(&p);
+            continue;
+        }
+        if (read_eof) {   // everything decoded: drain the decoders
             decode_packet(d, d->vctx, NULL, frame, serial);
             if (d->actx) decode_packet(d, d->actx, NULL, frame, serial);
             pthread_mutex_lock(&d->lock);
@@ -194,10 +230,23 @@ static void *decode_main(void *arg) {
             pthread_mutex_unlock(&d->lock);
             continue;
         }
-        if (pkt->stream_index == d->vidx) decode_packet(d, d->vctx, pkt, frame, serial);
-        else if (pkt->stream_index == d->aidx) decode_packet(d, d->actx, pkt, frame, serial);
+        if (av_read_frame(d->fmt, pkt) < 0) {
+            read_eof = true;
+            continue;
+        }
+        if (pkt->stream_index == d->vidx) {
+            AVPacket *p = av_packet_alloc();
+            if (p) {
+                av_packet_move_ref(p, pkt);
+                d->pending[(d->pend_head + d->pend_count) % MAX_PENDING] = p;
+                d->pend_count++;
+            }
+        } else if (pkt->stream_index == d->aidx) {
+            decode_packet(d, d->actx, pkt, frame, serial);
+        }
         av_packet_unref(pkt);
     }
+    drop_pending(d);
     av_frame_free(&frame);
     av_packet_free(&pkt);
     return NULL;
@@ -329,6 +378,19 @@ int vdec_read_audio(VDec *d, float *out, int frames) {
     }
     pthread_mutex_unlock(&d->lock);
     return n;
+}
+
+void vdec_skip_audio(VDec *d, double until) {
+    pthread_mutex_lock(&d->lock);
+    double first = d->ring_end - (double)d->ring_count / d->rate;
+    int n = (int)((until - first) * d->rate);
+    if (n > d->ring_count) n = d->ring_count;
+    if (n > 0) {
+        d->ring_head = (d->ring_head + n) % d->ring_cap;
+        d->ring_count -= n;
+        pthread_cond_broadcast(&d->wake);
+    }
+    pthread_mutex_unlock(&d->lock);
 }
 
 bool vdec_audio_clock(VDec *d, double *t) {
