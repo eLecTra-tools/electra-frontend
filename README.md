@@ -15,9 +15,15 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   expired Webex link is renewed on its own. The **Materials** tab lists the files and links the
   teachers put on the course page (by section and folder): a file downloads with your WeBeep session
   into `~/Documents/eLecTra/<course>/` (`ELECTRA_MATERIALS_DIR` to change it) and opens (PDFs in a
-  tab); "Download all" fetches the rest, and the slides button of a PDF makes it the slides of a new
-  transcription. The sign-in stays in eLecTra's own browser data until you sign out; lists and
-  positions are cached in the config folder (`polimi/`). `ELECTRA_DEBUG_WEB=1` traces the hidden
+  tab); "Download all" fetches the rest, and "Use as slides" makes the course folder the slides
+  folder of a new transcription. The **transcribe** button of a recording asks Webex whether the
+  teacher allows downloading it (if not, it says so and stays greyed out), saves it as
+  `<course folder>/Recordings/<date> <title>.mp4`, fetches the course's PDFs, and adds it to the
+  New transcription form with the course name and the course folder as slides; once the notes exist
+  the button opens them. The sign-in stays in eLecTra's own browser data until you sign out,
+  including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
+  `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
+  (`polimi/`). `ELECTRA_DEBUG_WEB=1` traces the hidden
   browser on stderr.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 

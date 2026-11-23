@@ -1480,6 +1480,27 @@ static void usage(void) {
 static double last_motion = -10;   // last scroll or pinch: frames run at the display's rate for a while
 
 // Course recordings: requests, streams that finished opening, broken links, playing positions
+// A recording downloaded from a course joins the New transcription form, with the course's name
+// and its folder (the teachers' PDFs, which the slide matcher searches) as the slides folder
+static void add_course_recording(const char *file, const char *course) {
+    char dir[PATH_LEN];
+    snprintf(dir, sizeof(dir), "%s", file);
+    for (int up = 0; up < 2; up++) {   // <course folder>/Recordings/<file>
+        char *s = strrchr(dir, '/');
+        if (s) *s = '\0';
+    }
+    if (strcmp(A.course, course) != 0) {   // the form holds one course at a time
+        A.nvideos = 0;
+        A.slides[0] = '\0';
+        snprintf(A.course, sizeof(A.course), "%s", course);
+    }
+    if (courses_has_pdfs(dir)) snprintf(A.slides, sizeof(A.slides), "%s", dir);
+    if (!A.output[0]) snprintf(A.output, sizeof(A.output), "%s/Notes", dir);
+    app_add_video(file);
+    app_save_settings();
+    toast(false, "Ready to transcribe: %s", base_name(file));
+}
+
 static void poll_courses(void) {
     courses_poll();
     StreamReady s;
@@ -1488,13 +1509,10 @@ static void poll_courses(void) {
     if (courses_take_message(msg, sizeof(msg))) toast(true, "%s", msg);
     char file[PATH_LEN];
     int then;
-    if (courses_take_file(file, sizeof(file), &then)) {   // course material downloaded, or a link
-        if (then == THEN_SLIDES) {
-            snprintf(A.slides, sizeof(A.slides), "%s", file);
-            if (CO.open >= 0) snprintf(A.course, sizeof(A.course), "%s", CO.courses[CO.open].name);
-            app_save_settings();
-            A.view = VIEW_NEW;
-            toast(false, "Slides set: %s", base_name(file));
+    char course[256];
+    if (courses_take_file(file, sizeof(file), &then, course, sizeof(course))) {   // a course's file, or a link
+        if (then == THEN_TRANSCRIBE) {
+            add_course_recording(file, course);
         } else if (strncmp(file, "http", 4) != 0 && ends_with_ci(file, ".pdf")) {
             app_open(file, -1, -1, true);
         } else {

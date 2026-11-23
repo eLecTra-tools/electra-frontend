@@ -162,6 +162,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   embedded browser with persistent cookies and "run async JS in the page": WebKitGTK
   (`webkit_web_view_evaluate_javascript`) on Linux, WebView2 (`ExecuteScriptAsync`) on Windows.
   Everything else (`courses.c`, the view, the stream player) is portable C.
+- Session cookies (WeBeep, the Polimi sign-in) are saved from the browser's cookie store after each
+  task and put back at start (`web_keep_sessions`, `WKHTTPCookieStore`), so a restart does not
+  sign out. A port does the same with its engine's cookie manager.
 - Course files download through the same browser (`web_download`: `WKDownload`, macOS 11.3+), so
   they carry the session cookies. A port needs the equivalent (WebKitGTK `webkit_web_view_download_uri`,
   WebView2 `DownloadStarting`). The default folder is `$HOME/Documents/eLecTra` (POSIX `HOME`; Windows

@@ -55,7 +55,9 @@ typedef struct {
 } CourseFile;
 
 enum { MAT_REMOTE, MAT_QUEUED, MAT_DOWNLOADING, MAT_LOCAL };
-enum { THEN_NOTHING, THEN_OPEN, THEN_SLIDES };   // what to do with a file once it is here
+enum { THEN_NOTHING, THEN_OPEN, THEN_TRANSCRIBE };   // what to do with a file once it is here
+// A recording on its way to a transcription
+enum { REC_REMOTE, REC_PREPARING, REC_QUEUED, REC_DOWNLOADING, REC_LOCAL, REC_NO_DOWNLOAD };
 
 typedef struct {
     bool supported;          // the platform has the embedded browser
@@ -121,9 +123,20 @@ void courses_material_path(const CourseFile *m, char *out, int outlen);
 int courses_material_state(const CourseFile *m, double *progress);   // MAT_*
 void courses_material_get(const CourseFile *m, int then);            // a link opens in the browser
 void courses_download_all(void);                                    // every file not here yet
+void courses_download_slides(void);                                 // every PDF not here yet
+bool courses_has_pdfs(const char *dir);                             // in it or its subfolders
 int courses_downloads_active(void);
-// A file arrived for THEN_OPEN / THEN_SLIDES, or a link to open (then == THEN_OPEN, path a URL)
-bool courses_take_file(char *path, int pathlen, int *then);
+
+// Transcribing a recording: Webex is asked whether the recording may be downloaded (the teacher can
+// turn that off); if so it is saved as <course folder>/Recordings/<date> <title>.mp4, the course's
+// PDFs are fetched too (they are the slides), and the file is handed over with THEN_TRANSCRIBE.
+void courses_recording_path(const Recording *r, char *out, int outlen);
+int courses_recording_state(const Recording *r, double *progress);   // REC_*
+void courses_transcribe(const Recording *r);
+
+// A file arrived for THEN_OPEN / THEN_TRANSCRIBE, or a link to open (then == THEN_OPEN, path a
+// URL). `course` is the name of the course it belongs to.
+bool courses_take_file(char *path, int pathlen, int *then, char *course, int courselen);
 
 // Playing positions of streams
 const char *courses_stream_of(const Recording *r);   // its playback path, if it was played before

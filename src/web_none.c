@@ -7,6 +7,8 @@ bool web_supported(void) { return false; }
 bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout) { return false; }
 WebState web_poll(char **result) { return WEB_IDLE; }
 bool web_at(const char *want) { return false; }
+void web_keep_sessions(const char *path, const char *domains) {}
+void web_save_sessions(void) {}
 void web_add_hop(const char *from, const char *to) {}
 int web_download(const char *url, const char *path) { return 0; }
 WebState web_download_poll(int handle, double *progress, char *msg, int msglen) { return WEB_FAILED; }

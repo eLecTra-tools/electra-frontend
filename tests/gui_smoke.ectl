@@ -178,7 +178,7 @@ expect courses.recordings == 3
 expect courses.error == ""
 screenshot shot_course.png
 expect courses.materials == 4
-# the files and links of the course page: download, open, use as slides
+# the files and links of the course page: download, open, the course folder as slides
 click Materials
 wait-for "00 - Intro.pdf"
 screenshot shot_materials.png
@@ -190,12 +190,27 @@ click "button:Download all (2)"
 wait-until courses.downloads == 0 10
 wait-until toast ~ "Cannot download 01 - Missing.pdf" 5
 wait-for "button:Download all (1)" 2
-click "icon:Use as the slides of a new transcription"
+click "button:Use as slides"
 wait-until view == new 5
-expect form.slides ~ "Lecture Slides/00 - Intro.pdf"
+expect form.slides ~ "materials/Artificial Neural Networks and Deep Learning"
 expect form.course == "Artificial Neural Networks and Deep Learning"
+expect form.videos == 0
 view courses
 click Recordings
+# transcribing: Webex says whether the teacher lets the recording be downloaded
+click "icon:Transcribe: Exe 6: Convolutional Neural Networks"
+wait-until toast ~ "turned off downloads" 10
+expect form.videos == 0
+# this one may: it is saved in the course folder and joins the form, the course's PDFs as slides
+click "icon:Transcribe: Lecture 9: Transfer Learning"
+wait-until form.videos == 1 10
+expect toast ~ "Ready to transcribe: 2026-11-19 Lecture 9 - Transfer Learning"
+expect form.slides ~ "materials/Artificial Neural Networks and Deep Learning"
+wait-for "button:Go to transcription (1)" 2
+screenshot shot_course_transcribe.png
+click "button:Go to transcription (1)"
+expect view == new
+view courses
 # a recording streams into a tab
 click "Lecture 9: Transfer Learning"
 wait-until active.title == "Lecture 9: Transfer Learning" 10

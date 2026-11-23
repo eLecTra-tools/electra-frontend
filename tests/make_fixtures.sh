@@ -89,6 +89,8 @@ printf '%s\n' \
     $'12/11/2026 14:22\tLaboratorio\tExe 6: Convolutional Neural Networks\t85 min\t155 MB\tfake://preview/rec1b' > recman-anndl.tsv
 printf '%s\n' $'fake://webex/rec1\trec1.mp4\t0\t1\t1\t30000\tLecture 9' > stream-rec1.tsv
 printf '%s\n' $'fake://webex/rec2\trec2-missing.mp4\t0\t1\t1\t30000\tWarm-up' > stream-rec2.tsv
+# the teacher turned off downloads of this one: it plays, but it cannot be transcribed
+printf '%s\n' $'fake://webex/rec1b\trec1.mp4\t1\t0\t1\t30000\tExe 6' > stream-rec1b.tsv
 echo SIGN-IN > sources-102.tsv
 cp ../slides.pdf slides.pdf
 printf 'Lezioni: lunedi e giovedi\n' > schedule.txt

@@ -39,6 +39,11 @@ int web_download(const char *url, const char *path);
 WebState web_download_poll(int handle, double *progress, char *msg, int msglen);
 void web_download_cancel(int handle);
 
+// Session cookies (sign-ins that end when a browser quits) are kept in `path` between runs, for
+// cookies of the domains listed in `domains` (comma separated). Call before the first task.
+void web_keep_sessions(const char *path, const char *domains);
+void web_save_sessions(void);    // now (also done after each task), e.g. before quitting
+
 bool web_at(const char *want);   // idle on a loaded page whose address contains `want`
 bool web_signing_in(void);       // the sign-in window is open, waiting for the user
 void web_cancel(void);

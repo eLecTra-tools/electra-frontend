@@ -165,7 +165,57 @@ static void draw_course_list(Rectangle r, float top) {
     EndScissorMode();
 }
 
-static void recording_row(Rectangle it, const Recording *rec, bool hover) {
+// The notes electra wrote for a downloaded recording: <output folder>/<file name>.pdf
+static bool notes_of(const Recording *rec, char *out, int outlen) {
+    if (!A.output[0]) return false;
+    char video[2048];
+    courses_recording_path(rec, video, sizeof(video));
+    const char *base = strrchr(video, '/');
+    base = base ? base + 1 : video;
+    snprintf(out, outlen, "%s/%.*s.pdf", A.output, (int)(strlen(base) - 4), base);
+    return FileExists(out);
+}
+
+// The transcription end of a recording row: a button, or how far its download is. Returns the
+// width taken from the right; *on_button: the pointer is on the button (the row must not take the click)
+static float transcribe_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
+    double progress = -1;
+    int st = courses_recording_state(rec, &progress);
+    *on_button = false;
+    if (st == REC_PREPARING || st == REC_QUEUED || st == REC_DOWNLOADING) {
+        Rectangle box = { right - 110, it.y, 110, it.height };
+        if (st != REC_DOWNLOADING) {
+            ui_text_in(F.small, st == REC_PREPARING ? "Asking Webex..." : "Waiting...", box, 2, T.muted);
+            return 120;
+        }
+        char pct[32] = "Downloading";
+        if (progress >= 0) snprintf(pct, sizeof(pct), "Downloading %d%%", (int)(progress * 100));
+        ui_text_in(F.small, pct, (Rectangle){ box.x, it.y + 6, box.width, it.height / 2 }, 2, T.accent_hi);
+        Rectangle bar = { box.x + 10, it.y + it.height / 2 + 9, box.width - 10, 3 };
+        ui_rounded(bar, 1, T.border);
+        if (progress >= 0) ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)progress, bar.height }, 1, T.accent);
+        return 120;
+    }
+    Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
+    *on_button = ui_hover(btn);
+    char tip[320], notes[2048];
+    if (st == REC_LOCAL && notes_of(rec, notes, sizeof(notes))) {
+        snprintf(tip, sizeof(tip), "Open the notes: %s", rec->title);
+        if (ui_icon_button(btn, ICON_DOC, tip, visible)) app_open(notes, -1, -1, true);
+    } else if (st == REC_NO_DOWNLOAD) {
+        snprintf(tip, sizeof(tip), "Cannot transcribe: the teacher turned off downloads of %s", rec->title);
+        ui_icon_button(btn, ICON_SPARK, tip, false);
+        if (*on_button) ui_tooltip("The teacher turned off downloads of this recording, so it cannot be transcribed");
+    } else {
+        snprintf(tip, sizeof(tip), "Transcribe: %s", rec->title);
+        if (ui_icon_button(btn, ICON_SPARK, tip, visible)) courses_transcribe(rec);
+        if (*on_button) ui_tooltip(st == REC_LOCAL ? "Add to the New transcription form (downloaded)"
+                                                   : "Transcribe: download it (if the teacher allows it) and add it to the New transcription form");
+    }
+    return 38;
+}
+
+static bool recording_row(Rectangle it, const Recording *rec, bool hover, bool visible) {
     bool opening = !strcmp(CO.opening, rec->key);
     ui_rounded(it, 0.18f, hover ? T.surface_hi : T.surface);
 
@@ -175,7 +225,9 @@ static void recording_row(Rectangle it, const Recording *rec, bool hover) {
     else ui_icon(ICON_PLAY, (Rectangle){ c.x - 7, c.y - 7, 14, 14 }, hover ? WHITE : T.muted);
 
     float x = it.x + 54, right = it.x + it.width - 14;
-    // right side: duration, then the playing position
+    // right side: transcription, duration, then the playing position
+    bool on_button;
+    right -= transcribe_action(it, right + 6, rec, visible, &on_button);
     char buf[96];
     if (rec->duration[0]) {
         ui_text_in(F.small, rec->duration, (Rectangle){ right - 64, it.y, 64, it.height }, 2, T.muted);
@@ -217,6 +269,7 @@ static void recording_row(Rectangle it, const Recording *rec, bool hover) {
         ui_text_in(F.small, buf, (Rectangle){ lx + dw, ty, 220, 20 }, 0, T.accent_hi);
     }
     ui_text_in(F.bold, rec->title, (Rectangle){ x, it.y + 28, right - x, 22 }, 0, T.text);
+    return on_button;
 }
 
 static const char *extension(const CourseFile *m) {
@@ -225,6 +278,18 @@ static const char *extension(const CourseFile *m) {
 }
 
 static bool is_pdf(const CourseFile *m) { return !strcasecmp(extension(m), "pdf"); }
+
+// The New transcription form, for this course: its name, and its folder as the slides folder
+static void use_course_for_transcription(const char *dir) {
+    const char *name = CO.courses[CO.open].name;
+    if (strcmp(A.course, name) != 0) {
+        A.nvideos = 0;
+        snprintf(A.course, sizeof(A.course), "%s", name);
+    }
+    snprintf(A.slides, sizeof(A.slides), "%s", dir);
+    app_save_settings();
+    A.view = VIEW_NEW;
+}
 
 // visible: entirely inside the list (registered for scripts); in_list: the pointer is over the list
 static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_list) {
@@ -236,10 +301,7 @@ static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_li
     ui_icon(link ? ICON_EXTERNAL : ICON_DOC, (Rectangle){ it.x + 14, it.y + (it.height - 18) / 2, 18, 18 }, st == MAT_LOCAL ? T.accent : T.muted);
     float x = it.x + 44, right = it.x + it.width - 12;
 
-    // right side, from the edge: the slides button (PDFs), then the state
-    Rectangle slides = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
-    bool slides_btn = is_pdf(m);
-    if (slides_btn) right -= 38;
+    // right side: the state
     Rectangle state = { right - 110, it.y, 110, it.height };
     if (link) ui_text_in(F.small, "Opens in the browser", state, 2, T.faint);
     else if (st == MAT_LOCAL) {
@@ -270,23 +332,11 @@ static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_li
     }
     ui_text_in(F.ui, m->name, (Rectangle){ lx, it.y, right - lx, it.height }, 0, T.text);
 
-    bool on_slides = false;
-    if (slides_btn) {
-        on_slides = ui_hover(slides);
-        char tip[96];
-        snprintf(tip, sizeof(tip), "Use as the slides of a new transcription");
-        if (ui_icon_button(slides, ICON_SLIDES, tip, visible)) courses_material_get(m, THEN_SLIDES);
-    }
-    if (hover && !on_slides) {
+    if (hover) {
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
         ui_tooltip(link ? m->url : st == MAT_LOCAL ? "Open" : "Download and open");
     }
-    // the last widget to see a press owns it: the row must not take the press from its button
-    if (on_slides) {
-        if (visible) ui_register("item", m->name, NULL, it, true);
-    } else if (ui_clicked(it, visible ? m->name : NULL) && in_list) {
-        courses_material_get(m, THEN_OPEN);
-    }
+    if (ui_clicked(it, visible ? m->name : NULL) && in_list) courses_material_get(m, THEN_OPEN);
 }
 
 static void draw_materials(Rectangle r, float top) {
@@ -362,6 +412,26 @@ static float course_tabs(Rectangle r, float top) {
         snprintf(label, sizeof(label), missing ? "Download all (%d)" : "All downloaded", missing);
         float w = ui_measure(F.ui, label).x + 48;
         if (ui_button((Rectangle){ rx - w, top, w, 32 }, label, BTN_SECONDARY, ICON_DOWNLOAD) && missing) courses_download_all();
+        rx -= w + 10;
+        int pdfs = 0;
+        for (int i = 0; i < CO.nmaterials; i++) pdfs += is_pdf(&CO.materials[i]);
+        if (pdfs) {
+            const char *use = "Use as slides";
+            w = ui_measure(F.ui, use).x + 48;
+            Rectangle b = { rx - w, top, w, 32 };
+            if (ui_button(b, use, BTN_SECONDARY, ICON_SLIDES)) {
+                courses_download_slides();
+                use_course_for_transcription(dir);
+            }
+            if (ui_hover(b)) ui_tooltip("Download the course's PDFs and make this course folder the slides folder of a new transcription");
+        }
+    }
+    int queued = !strcmp(A.course, CO.courses[CO.open].name) ? A.nvideos : 0;
+    if (course_tab == 0 && queued) {   // recordings handed to the form wait there
+        char label[64];
+        snprintf(label, sizeof(label), "Go to transcription (%d)", queued);
+        float w = ui_measure(F.ui, label).x + 48;
+        if (ui_button((Rectangle){ r.x + r.width - pad - w, top, w, 32 }, label, BTN_PRIMARY, ICON_SPARK)) A.view = VIEW_NEW;
     }
     return top + 46;
 }
@@ -425,7 +495,9 @@ static void draw_course(Rectangle r, float top) {
             y += row_h + 4;
             if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
             bool hover = ui_hover(it) && ui_hover(list);
-            if (hover) {
+            bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+            bool on_button = recording_row(it, rec, hover, visible);
+            if (hover && !on_button) {
                 ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
                 if (rec->size[0]) {
                     char tip[64];
@@ -433,9 +505,12 @@ static void draw_course(Rectangle r, float top) {
                     ui_tooltip(tip);
                 }
             }
-            recording_row(it, rec, hover);
-            bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
-            if (ui_clicked(it, visible ? rec->title : NULL) && ui_hover(list)) courses_play(rec);
+            // the last widget to see a press owns it: the row must not take the press from its button
+            if (on_button) {
+                if (visible) ui_register("item", rec->title, NULL, it, true);
+            } else if (ui_clicked(it, visible ? rec->title : NULL) && ui_hover(list)) {
+                courses_play(rec);
+            }
         }
     }
     EndScissorMode();

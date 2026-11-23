@@ -18,8 +18,8 @@ static void dbg(NSString *what, NSURL *url) {
     static int on = -1;
     if (on < 0) on = getenv("ELECTRA_DEBUG_WEB") != NULL;
     if (!on) return;
-    fprintf(stderr, "web %.3f %s %s%s\n", fmod(now_s(), 1000), what.UTF8String, url.host ? url.host.UTF8String : "",
-            url.path ? url.path.UTF8String : "");
+    fprintf(stderr, "web %.3f %s %s%s\n", fmod(now_s(), 1000), what.UTF8String, url && url.host ? url.host.UTF8String : "",
+            url && url.path ? url.path.UTF8String : "");
 }
 
 @interface ElectraWeb : NSObject <WKNavigationDelegate, WKUIDelegate, NSWindowDelegate>
@@ -34,6 +34,11 @@ static void dbg(NSString *what, NSURL *url) {
 @property BOOL scripting, shown, maySignIn;
 @property(strong) NSMutableArray<NSArray<NSString *> *> *hops;
 @property(strong) NSMutableSet<NSString *> *hopped;   // hops taken in this task (never twice)
+@property(copy) NSString *sessionFile;
+@property(strong) NSArray<NSString *> *sessionDomains;
+@property BOOL restoring;                 // putting saved session cookies back: tasks wait
+@property(copy) NSString *pendingURL;     // a task's page, opened once restoring is done
+@property BOOL pending;
 @end
 
 @implementation ElectraWeb
@@ -73,6 +78,7 @@ static void dbg(NSString *what, NSURL *url) {
     free(self.result);
     self.result = strdup(msg ? msg.UTF8String : "");
     self.state = st;
+    if (st == WEB_DONE) [self saveSessions:NO];
 }
 
 // ---- the sign-in window
@@ -203,8 +209,68 @@ static BOOL is_login_page(NSURL *url) {
     self.deadline = now_s() + self.timeout;
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
+    if (self.restoring) {
+        self.pending = YES;
+        self.pendingURL = url;
+        return;
+    }
     if (url) [self.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
     else self.settledAt = now_s();
+}
+
+// ---- session cookies across runs
+
+- (BOOL)keeps:(NSHTTPCookie *)c {
+    for (NSString *d in self.sessionDomains)
+        if ([c.domain hasSuffix:d]) return YES;
+    return NO;
+}
+
+- (void)restoreSessions {
+    NSData *data = [NSData dataWithContentsOfFile:self.sessionFile];
+    NSSet *classes = [NSSet setWithObjects:NSArray.class, NSDictionary.class, NSString.class, NSNumber.class, NSDate.class, NSURL.class, nil];
+    NSArray *saved = data ? [NSKeyedUnarchiver unarchivedObjectOfClasses:classes fromData:data error:nil] : nil;
+    if (![saved isKindOfClass:NSArray.class] || !saved.count) return;
+    self.restoring = YES;
+    WKHTTPCookieStore *store = self.view.configuration.websiteDataStore.httpCookieStore;
+    dispatch_group_t group = dispatch_group_create();
+    for (NSDictionary *props in saved) {
+        NSHTTPCookie *c = [props isKindOfClass:NSDictionary.class] ? [NSHTTPCookie cookieWithProperties:props] : nil;
+        if (!c) continue;
+        dispatch_group_enter(group);
+        [store setCookie:c completionHandler:^{ dispatch_group_leave(group); }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        self.restoring = NO;
+        dbg([NSString stringWithFormat:@"restored %lu session cookies", (unsigned long)saved.count], nil);
+        if (self.pending) {
+            self.pending = NO;
+            NSString *url = self.pendingURL;
+            self.deadline = now_s() + self.timeout;
+            if (url) [self.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
+            else self.settledAt = now_s();
+        }
+    });
+}
+
+- (void)saveSessions:(BOOL)wait {
+    if (!self.sessionFile || self.restoring) return;
+    __block BOOL done = NO;
+    NSString *file = self.sessionFile;
+    [self.view.configuration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        NSMutableArray *keep = [NSMutableArray new];
+        for (NSHTTPCookie *c in cookies)   // persistent cookies are already on disk; these would be lost
+            if (c.sessionOnly && [self keeps:c] && c.properties) [keep addObject:c.properties];
+        NSData *data = [NSKeyedArchiver archivedDataWithRootObject:keep requiringSecureCoding:NO error:nil];
+        if (data) {
+            [NSFileManager.defaultManager createFileAtPath:file contents:data attributes:@{ NSFilePosixPermissions : @0600 }];
+            [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions : @0600 } ofItemAtPath:file error:nil];
+        }
+        dbg([NSString stringWithFormat:@"saved %lu session cookies", (unsigned long)keep.count], nil);
+        done = YES;
+    }];
+    // quitting: wait for the cookie store (it answers on the main run loop)
+    for (int i = 0; wait && !done && i < 100; i++) [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
 // ---- WKNavigationDelegate / WKUIDelegate
@@ -362,6 +428,17 @@ WebState web_poll(char **result) {
 
 bool web_signing_in(void) { return W && W.shown; }
 
+void web_keep_sessions(const char *path, const char *domains) {
+    if (!W) W = [ElectraWeb new];
+    W.sessionFile = [NSString stringWithUTF8String:path];
+    W.sessionDomains = [[NSString stringWithUTF8String:domains] componentsSeparatedByString:@","];
+    [W restoreSessions];
+}
+
+void web_save_sessions(void) {
+    if (W) [W saveSessions:YES];
+}
+
 void web_add_hop(const char *from, const char *to) {
     if (!W) W = [ElectraWeb new];
     [W.hops addObject:@[ [NSString stringWithUTF8String:from], [NSString stringWithUTF8String:to] ]];
@@ -385,6 +462,7 @@ void web_sign_out(void) {
     char *ignored = NULL;
     web_poll(&ignored);
     free(ignored);
+    if (W.sessionFile) [NSFileManager.defaultManager removeItemAtPath:W.sessionFile error:nil];
     WKWebsiteDataStore *store = [WKWebsiteDataStore defaultDataStore];
     [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^{}];
     if (W) [W.view loadHTMLString:@"" baseURL:nil];
