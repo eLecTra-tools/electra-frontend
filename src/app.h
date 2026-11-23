@@ -15,11 +15,20 @@
 #define SIDEBAR_W 248.0f
 
 enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES, VIEW_SETTINGS };
-enum { TAB_PDF, TAB_VIDEO };
+enum { TAB_PDF, TAB_VIDEO, TAB_LOADING };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
 typedef struct { char path[PATH_LEN]; float scroll; double time; } HistEntry;
-typedef struct { int kind; PdfDoc *pdf; Video *video; } Tab;
+// A recording being opened (Webex is asked for a link, then the stream connects): its tab shows a
+// loader, becomes the video's tab once it plays, or says why it could not open
+typedef struct {
+    char key[160];           // the opening (CO.opening)
+    char title[256];
+    char path[PATH_LEN];     // its Webex page, "" until known
+    char error[512];
+    bool failed;
+} Pending;
+typedef struct { int kind; PdfDoc *pdf; Video *video; Pending *pending; } Tab;
 
 typedef struct {
     int view;

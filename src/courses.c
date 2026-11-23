@@ -704,13 +704,20 @@ static void op_start(Op o) {
         CO.course_loading = CO.materials_loading = false;
         for (int i = 0; i < CO.nsources; i++) CO.sources[i].loading = false;
     }
-    if (op.kind == OP_PLAY && o.kind != OP_PLAY && !op.fetch) CO.opening[0] = '\0';
+    if ((op.kind == OP_PLAY && !op.fetch) || (op.kind == OP_STREAM && !op.replace)) CO.opening[0] = '\0';
     if (op.kind == OP_PLAY && op.fetch && nfetches < MAX_FETCHES) {   // interrupted: it goes first again
         memmove(&fetches[1], &fetches[0], sizeof(Op) * nfetches++);
         fetches[0] = op;
         op.fetch = false;
     }
     op = o;
+    if ((o.kind == OP_PLAY && !o.fetch) || (o.kind == OP_STREAM && !o.replace)) {   // a recording to show
+        StreamEntry *e = o.kind == OP_PLAY ? find_stream(o.key, NULL) : NULL;
+        COPY(CO.opening, o.kind == OP_PLAY ? o.key : o.path);
+        COPY(CO.opening_title, o.title);
+        COPY(CO.opening_path, o.kind == OP_STREAM ? o.path : e ? e->path : "");
+        COPY(CO.opening_step, "Opening");
+    }
     op_step();
 }
 
@@ -948,6 +955,7 @@ static void got_stream(char *text) {
     }
     StreamReady info = { .replace = op.kind == OP_STREAM && op.replace };   // reconnecting a tab, not reopening
     COPY(info.path, path);
+    if (!info.replace) COPY(info.key, CO.opening);
     if (op.kind == OP_PLAY) {
         Recording *r = find_rec(op.key);
         COPY(info.title, r && r->title[0] ? r->title : name);
@@ -1777,16 +1785,15 @@ void courses_close(void) {
 
 void courses_play(const Recording *r) {
     if (!strcmp(CO.opening, r->key)) return;
-    COPY(CO.opening, r->key);
-    COPY(CO.opening_step, "Opening");
     opener_abandon();
     Op o = { .kind = OP_PLAY, .may_sign_in = true, .source = -1 };
     COPY(o.key, r->key);
+    COPY(o.title, r->title[0] ? r->title : "Recording");
     op_start(o);
 }
 
 void courses_cancel_play(void) {
-    if (op.kind == OP_PLAY) {
+    if ((op.kind == OP_PLAY && !op.fetch) || (op.kind == OP_STREAM && !op.replace)) {
         task_cancel();
         op_end();
     }
@@ -1802,6 +1809,12 @@ static void stream_op(const char *path, double seconds, bool replace) {
     Op o = { .kind = OP_STREAM, .may_sign_in = !replace, .seconds = seconds, .replace = replace };
     COPY(o.path, path);
     if (op.kind == OP_STREAM && !strcmp(op.path, path)) return;
+    if (!replace) {   // opening it for a tab: whatever else was opening stops
+        if (!strcmp(CO.opening, path)) return;
+        opener_abandon();
+        StreamEntry *e = find_stream(NULL, path);
+        COPY(o.title, e && e->title[0] ? e->title : "Recording");
+    }
     op_start(o);
 }
 
@@ -1820,7 +1833,7 @@ bool courses_take_stream(StreamReady *out) {
     opener->dec = NULL;
     opener_release(opener);
     opener = NULL;
-    if (!out->replace) CO.opening[0] = '\0';
+    if (!out->replace && !strcmp(CO.opening, out->key)) CO.opening[0] = '\0';
     return true;
 }
 

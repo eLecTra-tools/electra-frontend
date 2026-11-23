@@ -271,34 +271,60 @@ click "Notes in"
 wait-until active.path ~ "/out2/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
 close
 view courses
-# a recording streams into a tab
+# a recording opens in a tab at once: a loader while Webex gives its link, then the video there
 click "Lecture 9: Transfer Learning"
-wait-until active.title == "Lecture 9: Transfer Learning" 10
+wait-until active.kind == loading 2
 expect view == library
+expect active.title == "Lecture 9: Transfer Learning"
+screenshot shot_stream_loading.png
+wait-until active.kind == video 10
 expect active.playing == true
 expect active.path == fake://webex/rec1
+# opened again while its tab is open: that tab, without asking Webex
+view courses
+click "Lecture 9: Transfer Learning"
+wait-until view == library 2
+expect active.kind == video
+expect courses.opening == false
 seek 12
 pause
 close
+# closing the loading tab stops the opening
+view courses
+click "Lecture 9: Transfer Learning"
+wait-until active.kind == loading 2
+close
+expect courses.opening == false
+frames 40
+expect active.kind != video
 # its position is kept: reopening resumes there
 view courses
 wait-for "Lecture 9: Transfer Learning"
 click "Lecture 9: Transfer Learning"
-wait-until active.title == "Lecture 9: Transfer Learning" 10
+wait-until active.kind == video 10
+expect active.title == "Lecture 9: Transfer Learning"
 expect active.time >= 11
 expect active.time < 14
 close
-# a recording whose video cannot be opened says so
+# a recording whose video cannot be opened: its tab says so
 view courses
 wait-for "Lecture 0: warm-up"
 click "Lecture 0: warm-up"
-wait-until toast ~ "Cannot play" 10
+wait-until active.error ~ "Cannot play" 10
+expect active.kind == loading
 expect courses.opening == false
+expect toast == ""
+screenshot shot_stream_failed.png
+click "button:Try again"
+wait-until active.error ~ "Cannot play" 10
+click "button:Close"
+expect active.kind != loading
 # notes of a streamed recording: the video badge opens it from Webex at that time, the slide badge
 # fetches the document from WeBeep and shows that page
 open polimi/online.pdf
 idle
 link "Play recording from"
+wait-until active.kind == loading 2
 wait-until active.title == "Lecture 9 online" 10
 expect active.path ~ "webex.com/recordingservice"
 expect active.time >= 11

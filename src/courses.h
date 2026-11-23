@@ -82,7 +82,9 @@ typedef struct {
     bool materials_loading;
     long long updated;       // when the open course's page was last read in full (Unix time), 0 never
 
-    char opening[160];       // key of the recording being opened, "" if none
+    char opening[160];       // the recording being opened (its key, or its Webex page), "" if none
+    char opening_title[256]; // its title
+    char opening_path[2048]; // its Webex page when known (the path of its tab), else ""
     char opening_step[64];   // "Signing in", "Connecting", ...
 } Courses;
 
@@ -113,6 +115,7 @@ typedef struct {
     char title[256];
     double seconds;          // where to start
     bool replace;            // the decoder of the open tab with this path
+    char key[160];           // otherwise: the opening it answers (CO.opening when it started)
 } StreamReady;
 bool courses_take_stream(StreamReady *out);          // a stream opened and ready for a tab
 bool courses_take_message(char *out, int outlen);    // an error to show, one at a time

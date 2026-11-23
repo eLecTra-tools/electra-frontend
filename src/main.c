@@ -214,12 +214,16 @@ static bool in_library(const char *path) {
 
 Tab *app_active_tab(void) { return A.ntabs ? &A.tabs[A.active] : NULL; }
 
-const char *app_tab_title(const Tab *t) { return t->kind == TAB_PDF ? pdf_title(t->pdf) : video_title(t->video); }
-const char *app_tab_path(const Tab *t) { return t->kind == TAB_PDF ? pdf_path(t->pdf) : video_path(t->video); }
+const char *app_tab_title(const Tab *t) {
+    return t->kind == TAB_PDF ? pdf_title(t->pdf) : t->kind == TAB_VIDEO ? video_title(t->video) : t->pending->title;
+}
+const char *app_tab_path(const Tab *t) {
+    return t->kind == TAB_PDF ? pdf_path(t->pdf) : t->kind == TAB_VIDEO ? video_path(t->video) : t->pending->path;
+}
 
 static void remember_position(void) {
     Tab *t = app_active_tab();
-    if (!t) return;
+    if (!t || !app_tab_path(t)[0]) return;
     if (A.nhist == MAX_HIST) {
         memmove(&A.hist[0], &A.hist[1], sizeof(HistEntry) * (MAX_HIST - 1));
         A.nhist--;
@@ -261,6 +265,31 @@ static void save_stream_position(Video *v) {
 
 // A course recording finished opening (or reopened with a fresh link after its old one broke)
 static void add_stream(StreamReady *s) {
+    int j = -1;   // the tab waiting for it
+    for (int k = 0; k < A.ntabs; k++)
+        if (A.tabs[k].kind == TAB_LOADING && !A.tabs[k].pending->failed && !strcmp(A.tabs[k].pending->key, s->key)) j = k;
+    if (!s->replace && j >= 0) {
+        int other = -1;   // already playing in another tab: that one stays
+        for (int k = 0; k < A.ntabs; k++)
+            if (A.tabs[k].kind == TAB_VIDEO && !strcmp(video_path(A.tabs[k].video), s->path)) other = k;
+        bool active = A.active == j;
+        if (other >= 0) {
+            vdec_close(s->dec);
+            app_close_tab(j);
+            if (active) A.active = other > j ? other - 1 : other;
+            return;
+        }
+        free(A.tabs[j].pending);
+        A.tabs[j] = (Tab){ .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title) };
+        Video *v = A.tabs[j].video;
+        video_set_speed(v, A.video_speed);
+        if (s->seconds > 0) video_seek(v, s->seconds);
+        if (active) {   // plays when it is in front, waits when another tab was chosen meanwhile
+            video_play(v);
+            A.last_activity = GetTime();
+        }
+        return;
+    }
     int i = find_tab(s->path);
     if (s->replace) {
         if (i >= 0 && A.tabs[i].kind == TAB_VIDEO) video_replace_decoder(A.tabs[i].video, s->dec, s->seconds);
@@ -331,7 +360,10 @@ void app_close_tab(int i) {
     if (i < 0 || i >= A.ntabs) return;
     Tab *t = &A.tabs[i];
     if (t->kind == TAB_PDF) pdf_close(t->pdf);
-    else {
+    else if (t->kind == TAB_LOADING) {   // closing it stops the opening
+        if (!t->pending->failed && !strcmp(CO.opening, t->pending->key)) courses_cancel_play();
+        free(t->pending);
+    } else {
         if (PG.boost == t->video) PG.boost = NULL;
         save_stream_position(t->video);
         video_close(t->video);
@@ -348,7 +380,7 @@ void app_go_back(void) {
     if (!app_open(h.path, -1, -1, false)) return;
     Tab *t = app_active_tab();
     if (t->kind == TAB_PDF) pdf_set_scroll(t->pdf, h.scroll);
-    else if (h.time >= 0) video_seek(t->video, h.time);
+    else if (t->kind == TAB_VIDEO && h.time >= 0) video_seek(t->video, h.time);
 }
 
 static void set_active(int i) {
@@ -881,9 +913,11 @@ static void draw_tabs(Rectangle r) {
         }
         int icon = ICON_DOC;
         Color ic = T.accent;
-        if (A.tabs[i].kind == TAB_VIDEO) { icon = ICON_VIDEO; ic = T.teal; }
+        if (A.tabs[i].kind != TAB_PDF) { icon = ICON_VIDEO; ic = T.teal; }
         else if (!in_library(app_tab_path(&A.tabs[i]))) { icon = ICON_SLIDES; ic = T.teal; }
-        ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
+        if (A.tabs[i].kind == TAB_LOADING && !A.tabs[i].pending->failed)
+            ui_spinner((Vector2){ t.x + 17.5f, t.y + t.height / 2 }, 6, T.teal);
+        else ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
         ui_text_in(active ? F.bold : F.ui, app_tab_title(&A.tabs[i]), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
                    active ? T.text : T.muted);
         char name[600];
@@ -1016,6 +1050,90 @@ static void draw_pdf(Rectangle view, PdfDoc *d) {
         snprintf(uri, sizeof(uri), "%s", res.clicked_uri);
         app_follow_link(uri, path);
     }
+}
+
+// A recording being opened: a loader and the step it is at, or why it could not open
+static void draw_loading(Rectangle tb, Rectangle view, Pending *p) {
+    DrawRectangleRec(tb, T.panel);
+    DrawRectangleRec((Rectangle){ tb.x, tb.y + tb.height - 1, tb.width, 1 }, T.border);
+    float left = toolbar_left(tb);
+    ui_text_in(F.ui, p->failed ? "Not opened" : "Opening from Webex", (Rectangle){ left, tb.y, 300, tb.height }, 0, T.muted);
+
+    DrawRectangleRec(view, BLACK);
+    Vector2 c = { view.x + view.width / 2, view.y + view.height / 2 - 40 };
+    Rectangle line = { view.x + 20, c.y + 44, view.width - 40, 26 };
+    if (!p->failed) {
+        ui_spinner(c, 22, T.accent);
+        ui_text_in(F.bold, p->title, line, 1, WHITE);
+        char step[96];
+        snprintf(step, sizeof(step), "%s...", CO.signing_in ? "Waiting for sign-in" : CO.opening_step);
+        ui_text_in(F.small, step, (Rectangle){ line.x, line.y + 28, line.width, 20 }, 1, T.muted);
+        return;
+    }
+    ui_circle(c, 24, (Color){ T.danger.r, T.danger.g, T.danger.b, 60 });
+    ui_icon(ICON_X, (Rectangle){ c.x - 11, c.y - 11, 22, 22 }, T.danger);
+    ui_text_in(F.bold, p->title, line, 1, WHITE);
+    ui_text_in(F.small, p->error, (Rectangle){ line.x, line.y + 28, line.width, 20 }, 1, T.muted);
+    // again: a recording of the open course, or a Webex page
+    const Recording *rec = NULL;
+    for (int i = 0; i < CO.nrecs && !rec; i++) if (!strcmp(CO.recs[i].key, p->key)) rec = &CO.recs[i];
+    bool again = rec || courses_is_stream(p->key);
+    float bw = 120, by = line.y + 66, bx = c.x - (again ? bw + 6 : bw / 2);
+    if (again && ui_button((Rectangle){ bx, by, bw, 32 }, "Try again", BTN_PRIMARY, ICON_REFRESH)) {
+        if (rec) courses_play(rec);
+        else courses_reopen(p->key, courses_position(p->key, NULL));
+        return;
+    }
+    if (ui_button((Rectangle){ again ? c.x + 6 : bx, by, bw, 32 }, "Close", BTN_SECONDARY, ICON_NONE)) app_close_tab(A.active);
+}
+
+// Tabs of recordings being opened: one appears as soon as the opening starts, and goes away when
+// another recording is opened instead. `msg` is the error just reported (shown by a tab that
+// could not open; then it is no longer shown as a toast).
+static void sync_loading_tabs(char *msg) {
+    for (int i = A.ntabs - 1; i >= 0; i--) {
+        Tab *t = &A.tabs[i];
+        if (t->kind != TAB_LOADING || t->pending->failed || !strcmp(t->pending->key, CO.opening)) continue;
+        if (CO.opening[0]) {
+            bool active = A.active == i;
+            app_close_tab(i);
+            if (!active && A.active > i) A.active--;
+            continue;
+        }
+        t->pending->failed = true;
+        snprintf(t->pending->error, sizeof(t->pending->error), "%s", msg[0] ? msg : "The recording could not be opened");
+        if (i == A.active && A.view == VIEW_LIBRARY) msg[0] = '\0';
+    }
+    if (!CO.opening[0]) return;
+    for (int i = 0; i < A.ntabs; i++) {
+        Tab *t = &A.tabs[i];
+        if (t->kind != TAB_LOADING || strcmp(t->pending->key, CO.opening) != 0) continue;
+        if (t->pending->failed) {   // tried again
+            t->pending->failed = false;
+            t->pending->error[0] = '\0';
+            A.active = i;
+            A.view = VIEW_LIBRARY;
+        }
+        if (!t->pending->path[0]) snprintf(t->pending->path, PATH_LEN, "%s", CO.opening_path);
+        return;
+    }
+    if (CO.opening_path[0]) {   // already open: that tab, without asking Webex
+        for (int i = 0; i < A.ntabs; i++) {
+            if (A.tabs[i].kind != TAB_VIDEO || strcmp(video_path(A.tabs[i].video), CO.opening_path) != 0) continue;
+            courses_cancel_play();
+            A.active = i;
+            A.view = VIEW_LIBRARY;
+            return;
+        }
+    }
+    if (A.ntabs == MAX_TABS) return;   // said when it is ready
+    Pending *p = calloc(1, sizeof(*p));
+    if (!p) return;
+    snprintf(p->key, sizeof(p->key), "%s", CO.opening);
+    snprintf(p->title, sizeof(p->title), "%s", CO.opening_title);
+    snprintf(p->path, sizeof(p->path), "%s", CO.opening_path);
+    A.active = insert_tab((Tab){ .kind = TAB_LOADING, .pending = p });
+    A.view = VIEW_LIBRARY;
 }
 
 static void draw_video(Rectangle view, Video *v) {
@@ -1153,6 +1271,8 @@ static void draw_library_view(Rectangle r) {
         draw_pdf_toolbar(tb, t->pdf);
         t = app_active_tab();
         if (t && t->kind == TAB_PDF) draw_pdf(view, t->pdf);
+    } else if (t->kind == TAB_LOADING) {
+        draw_loading(tb, view, t->pending);
     } else {
         draw_video_toolbar(tb, t->video);
         draw_video(view, t->video);
@@ -1573,8 +1693,10 @@ static void poll_courses(void) {
     courses_poll();
     StreamReady s;
     while (courses_take_stream(&s)) add_stream(&s);
-    char msg[512];
-    if (courses_take_message(msg, sizeof(msg))) toast(true, "%s", msg);
+    char msg[512] = "";
+    courses_take_message(msg, sizeof(msg));
+    sync_loading_tabs(msg);
+    if (msg[0]) toast(true, "%s", msg);
     CourseFileReady f;
     if (courses_take_file(&f)) {   // a course's file, or a link
         if (f.then == THEN_TRANSCRIBE) {

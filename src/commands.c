@@ -100,7 +100,7 @@ static void courses_json(SB *sb) {
 static void tab_json(SB *sb, int i) {
     Tab *t = &A.tabs[i];
     sb_printf(sb, "{\"index\":%d,\"kind\":", i + 1);
-    sb_json_str(sb, t->kind == TAB_PDF ? "pdf" : "video");
+    sb_json_str(sb, t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
     sb_puts(sb, ",\"title\":");
     sb_json_str(sb, app_tab_title(t));
     sb_puts(sb, ",\"path\":");
@@ -114,6 +114,9 @@ static void tab_json(SB *sb, int i) {
         sb_json_num(sb, pdf_scroll(t->pdf));
         sb_puts(sb, ",\"tex_mb\":");
         sb_json_num(sb, pdf_texture_bytes(t->pdf) / 1048576.0);
+    } else if (t->kind == TAB_LOADING) {
+        sb_puts(sb, ",\"error\":");
+        sb_json_str(sb, t->pending->error);
     } else {
         Video *v = t->video;
         sb_puts(sb, ",\"time\":");
@@ -272,7 +275,8 @@ static bool state_value(const char *key, char *out, int len) {
         const char *k = key + 7;
         if (!strcmp(k, "index")) return OUT("%d", t ? A.active + 1 : 0);
         if (!t) return OUT("%s", "");
-        if (!strcmp(k, "kind")) return OUT("%s", t->kind == TAB_PDF ? "pdf" : "video");
+        if (!strcmp(k, "kind")) return OUT("%s", t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
+        if (!strcmp(k, "error")) return OUT("%s", t->kind == TAB_LOADING ? t->pending->error : "");
         if (!strcmp(k, "title")) return OUT("%s", app_tab_title(t));
         if (!strcmp(k, "path")) return OUT("%s", app_tab_path(t));
         if (t->kind == TAB_PDF) {
@@ -284,7 +288,7 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "scroll_x")) return OUT("%.1f", pdf_scroll_x(t->pdf));
             if (!strcmp(k, "busy")) return OUT("%s", pdf_busy(t->pdf) ? "true" : "false");
             if (!strcmp(k, "tex_mb")) return OUT("%.1f", pdf_texture_bytes(t->pdf) / 1048576.0);
-        } else {
+        } else if (t->kind == TAB_VIDEO) {
             if (!strcmp(k, "time")) return OUT("%.3f", video_time(t->video));
             if (!strcmp(k, "duration")) return OUT("%.3f", video_duration(t->video));
             if (!strcmp(k, "playing")) return OUT("%s", video_playing(t->video) ? "true" : "false");
