@@ -20,4 +20,8 @@ bool plat_dialog_result(int *tag, char *out, int outlen);
 
 void plat_config_dir(char *out, int outlen);
 
+// Blends the native title bar into the app: transparent, painted with the given sRGB color, dark
+// appearance. `native_window` is raylib's GetWindowHandle(). No-op outside macOS.
+void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b);
+
 #endif

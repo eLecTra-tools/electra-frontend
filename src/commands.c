@@ -144,8 +144,9 @@ static void job_json(SB *sb) {
 static void state_json(SB *sb) {
     sb_puts(sb, "{\"view\":");
     sb_json_str(sb, view_name());
-    sb_printf(sb, ",\"sidebar\":%s,\"window\":{\"w\":%d,\"h\":%d,\"dpi\":", A.sidebar_open ? "true" : "false",
-              GetScreenWidth(), GetScreenHeight());
+    Vector2 pos = GetWindowPosition();
+    sb_printf(sb, ",\"sidebar\":%s,\"window\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":", A.sidebar_open ? "true" : "false",
+              (int)pos.x, (int)pos.y, GetScreenWidth(), GetScreenHeight());
     sb_json_num(sb, A.dpi);
     sb_puts(sb, "},\"library\":{\"path\":");
     sb_json_str(sb, A.library);

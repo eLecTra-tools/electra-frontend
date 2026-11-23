@@ -28,13 +28,19 @@ static bool syn_down;            // synthetic left button held across frames (dr
 static bool override_pos;        // mouse position comes from the last synthetic move
 static Vector2 syn_pos;
 static int char_idx;
+static bool exclusive;           // scripted runs: ignore the real mouse and keyboard
+
+void inp_set_exclusive(bool on) {
+    exclusive = on;
+    if (on && !override_pos) syn_pos = (Vector2){ -1, -1 };   // nowhere, until a script moves it
+}
 
 void inp_begin_frame(void) {
     char_idx = 0;
     cur_active = false;
     memset(&cur, 0, sizeof(cur));
     Vector2 d = GetMouseDelta();
-    if (d.x != 0 || d.y != 0) override_pos = false;   // the real mouse moved: give it back
+    if (!exclusive && (d.x != 0 || d.y != 0)) override_pos = false;   // the real mouse moved: give it back
     if (q_count > 0) {
         cur = queue[q_head];
         q_head = (q_head + 1) % MAX_FRAMES;
@@ -59,36 +65,39 @@ static SynFrame *push_frame(void) {
 
 bool inp_queue_empty(void) { return q_count == 0; }
 
-Vector2 inp_mouse(void) { return override_pos ? syn_pos : GetMousePosition(); }
+Vector2 inp_mouse(void) { return (override_pos || exclusive) ? syn_pos : GetMousePosition(); }
 
 bool inp_pressed(int b) {
     if (b == MOUSE_BUTTON_LEFT && cur_active && cur.press) return true;
-    return IsMouseButtonPressed(b);
+    return !exclusive && IsMouseButtonPressed(b);
 }
 
 bool inp_released(int b) {
     if (b == MOUSE_BUTTON_LEFT && cur_active && cur.release) return true;
-    return IsMouseButtonReleased(b);
+    return !exclusive && IsMouseButtonReleased(b);
 }
 
 bool inp_down(int b) {
     if (b == MOUSE_BUTTON_LEFT && syn_down) return true;
-    return IsMouseButtonDown(b);
+    return !exclusive && IsMouseButtonDown(b);
 }
 
-float inp_wheel(void) { return (cur_active && cur.wheel != 0) ? cur.wheel : GetMouseWheelMove(); }
+float inp_wheel(void) {
+    if (cur_active && cur.wheel != 0) return cur.wheel;
+    return exclusive ? 0 : GetMouseWheelMove();
+}
 
 Vector2 inp_wheel_v(void) {
     if (cur_active && cur.wheel != 0) return (Vector2){ 0, cur.wheel };
-    return GetMouseWheelMoveV();
+    return exclusive ? (Vector2){ 0, 0 } : GetMouseWheelMoveV();
 }
 
 bool inp_key_pressed(int key) {
     if (cur_active && cur.key == key) return true;
-    return IsKeyPressed(key);
+    return !exclusive && IsKeyPressed(key);
 }
 
-bool inp_key_repeat(int key) { return IsKeyPressedRepeat(key); }
+bool inp_key_repeat(int key) { return !exclusive && IsKeyPressedRepeat(key); }
 
 bool inp_key_down(int key) {
     if (cur_active) {
@@ -97,12 +106,12 @@ bool inp_key_down(int key) {
         if (cur.shift && key == KEY_LEFT_SHIFT) return true;
         if (cur.alt && key == KEY_LEFT_ALT) return true;
     }
-    return IsKeyDown(key);
+    return !exclusive && IsKeyDown(key);
 }
 
 int inp_char(void) {
     if (cur_active && char_idx < cur.nchars) return cur.chars[char_idx++];
-    return GetCharPressed();
+    return exclusive ? 0 : GetCharPressed();
 }
 
 bool inp_mod(void) {

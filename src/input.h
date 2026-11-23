@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 void inp_begin_frame(void);   // call once per frame before any widget code
+void inp_set_exclusive(bool on);   // ignore real input (scripted runs), only injected events count
 
 Vector2 inp_mouse(void);
 bool inp_pressed(int button);

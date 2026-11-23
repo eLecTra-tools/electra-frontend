@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 #ifndef _WIN32
 #include <fcntl.h>
 #include <pthread.h>
@@ -19,6 +23,27 @@ void plat_config_dir(char *out, int outlen) {
     if (xdg && xdg[0]) snprintf(out, outlen, "%s/eLecTra", xdg);
     else snprintf(out, outlen, "%s/.config/eLecTra", home ? home : ".");
 }
+
+#ifdef __APPLE__
+// Plain C calls into AppKit through the Objective-C runtime (objc_msgSend must be cast to each signature)
+void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
+    id win = (id)native_window;
+    if (!win) return;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(win, sel_registerName("setTitlebarAppearsTransparent:"), YES);
+    id color = ((id (*)(id, SEL, double, double, double, double))objc_msgSend)(
+        (id)objc_getClass("NSColor"), sel_registerName("colorWithSRGBRed:green:blue:alpha:"), r / 255.0, g / 255.0, b / 255.0, 1.0);
+    ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setBackgroundColor:"), color);
+    // light title text and traffic-light outlines, whatever the system theme
+    id name = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"),
+                                                             "NSAppearanceNameDarkAqua");
+    id dark = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSAppearance"), sel_registerName("appearanceNamed:"), name);
+    if (dark) ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setAppearance:"), dark);
+}
+#else
+void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
+    (void)native_window; (void)r; (void)g; (void)b;
+}
+#endif
 
 #ifdef _WIN32
 

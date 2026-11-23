@@ -1229,6 +1229,7 @@ int main(int argc, char **argv) {
             listen = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') snprintf(sock, sizeof(sock), "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--script") && i + 1 < argc) {
+            inp_set_exclusive(true);   // a moving real mouse must not disturb the run
             char err[512];
             if (!control_add_script(argv[++i], err, sizeof(err))) {
                 fprintf(stderr, "electra-gui: %s\n", err);
@@ -1255,6 +1256,7 @@ int main(int argc, char **argv) {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT);
     InitWindow(1320, 840, "eLecTra");
     SetWindowMinSize(980, 720);
+    plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     video_audio_init();

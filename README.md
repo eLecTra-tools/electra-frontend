@@ -38,6 +38,9 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 
 Labels may be prefixed with a widget kind to disambiguate: `click button:Open`, `click "field:Course"`.
 
+With `--script` the app ignores the real mouse and keyboard, so runs are deterministic; with `--listen`
+you can keep using the app while an agent drives it.
+
 ## Tests
 
 ```sh
