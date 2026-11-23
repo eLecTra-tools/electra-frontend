@@ -176,6 +176,7 @@ expect courses.open == "Artificial Neural Networks and Deep Learning"
 expect courses.sources == 2
 expect courses.recordings == 3
 expect courses.error == ""
+expect courses.updated == true
 screenshot shot_course.png
 expect courses.materials == 4
 # the files and links of the course page: download, open, the course folder as slides
@@ -228,7 +229,7 @@ expect form.video ~ "materials/Artificial Neural Networks and Deep Learning/Reco
 expect form.slides ~ "/slides/Artificial Neural Networks and Deep Learning"
 # back to the defaults; the LLM tool
 view settings
-click "Recordings: Stream"
+click "Recordings: On demand"
 click "Documents: Download"
 scroll -20 900 500
 frames 5
@@ -284,8 +285,18 @@ expect active.page == 2
 close
 close
 view courses
-# a course whose page needs a new sign-in
 click "All courses"
+# a course read moments ago opens as saved, without reading WeBeep again; the button reads it anew
+click "Artificial Neural Networks and Deep Learning"
+expect courses.loading == false
+expect courses.recordings == 3
+expect courses.materials == 4
+click "Update the recordings"
+expect courses.loading == true
+wait-until courses.loading == false 5
+expect courses.recordings == 3
+click "All courses"
+# a course whose page needs a new sign-in
 click "Fondamenti di Automatica"
 wait-until courses.need_sign_in == true 5
 screenshot shot_course_signin.png

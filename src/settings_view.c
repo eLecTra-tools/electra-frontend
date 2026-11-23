@@ -162,19 +162,20 @@ void draw_settings_view(Rectangle r) {
 
     // ---- recordings
     y = section("COURSE RECORDINGS", "How a recording from the Courses view reaches a transcription", x, y, w);
-    static const char *rec_stream = "The sound is read from Webex while transcribing and deleted afterwards.\n"
-                                    "Notes link to the recording on Webex (eLecTra plays it at the right moment).";
-    static const char *rec_download = "The video is saved in the course folder (Documents/eLecTra/<course>/Recordings).\n"
-                                      "Notes link to the file, which also plays offline.";
-    float h = option_height(rec_stream);
-    if (option((Rectangle){ x, y, w, h }, "Recordings: Stream", "Stream while transcribing", rec_stream, "Default", T.muted, CFG.stream_recordings)) {
-        CFG.stream_recordings = true;
+    // the same two choices, in the same order, as for the documents below
+    static const char *rec_download = "Saved in the course folder (Documents/eLecTra/<course>/Recordings).\n"
+                                      "Notes link to the video file, which also plays offline.";
+    static const char *rec_stream = "Only the sound is read from Webex while transcribing, into a temporary file deleted afterwards.\n"
+                                    "Notes link to the recording on Webex; eLecTra plays it at the right moment.";
+    float h = option_height(rec_download);
+    if (option((Rectangle){ x, y, w, h }, "Recordings: Download", "Download", rec_download, NULL, T.muted, !CFG.stream_recordings)) {
+        CFG.stream_recordings = false;
         save();
     }
     y += h + 8;
-    h = option_height(rec_download);
-    if (option((Rectangle){ x, y, w, h }, "Recordings: Download", "Download", rec_download, NULL, T.muted, !CFG.stream_recordings)) {
-        CFG.stream_recordings = false;
+    h = option_height(rec_stream);
+    if (option((Rectangle){ x, y, w, h }, "Recordings: On demand", "On demand", rec_stream, "Default", T.muted, CFG.stream_recordings)) {
+        CFG.stream_recordings = true;
         save();
     }
     y += h + 8;

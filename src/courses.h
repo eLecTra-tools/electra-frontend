@@ -80,6 +80,7 @@ typedef struct {
     CourseFile materials[MAX_MATERIALS];
     int nmaterials;
     bool materials_loading;
+    long long updated;       // when the open course's page was last read in full (Unix time), 0 never
 
     char opening[160];       // key of the recording being opened, "" if none
     char opening_step[64];   // "Signing in", "Connecting", ...
@@ -93,8 +94,8 @@ void courses_shutdown(void);
 
 void courses_sign_in(void);
 void courses_sign_out(void);
-void courses_refresh(bool may_sign_in);   // the course list
-void courses_open(int i);                 // shows course i and reads its recordings
+void courses_refresh(bool may_sign_in);   // the course list (a quiet refresh only when it is old)
+void courses_open(int i);                 // shows course i, reading it again unless it was just read
 void courses_close(void);                 // back to the course list
 void courses_reload(void);                // the open course's recordings again
 void courses_play(const Recording *r);

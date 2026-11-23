@@ -262,6 +262,7 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "courses.error")) return OUT("%s", CO.open >= 0 ? CO.course_error : CO.error);
     if (!strcmp(key, "courses.count")) return OUT("%d", CO.ncourses);
     if (!strcmp(key, "courses.open")) return OUT("%s", CO.open >= 0 ? CO.courses[CO.open].name : "");
+    if (!strcmp(key, "courses.updated")) return OUT("%s", CO.open >= 0 && CO.updated ? "true" : "false");
     if (!strcmp(key, "courses.sources")) return OUT("%d", CO.nsources);
     if (!strcmp(key, "courses.recordings")) return OUT("%d", CO.nrecs);
     if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");

@@ -22,6 +22,11 @@
 #define WEBEEP_HOME "https://webeep.polimi.it/my/"
 #define WEBEEP_PAGE "webeep.polimi.it/my"
 #define LIST_FRESH (15 * 60)   // seconds RecMan's links stay usable after reading the list
+// How long what was read stays current: a course page opens as saved (the recordings, documents
+// and archives are not read again), and the course list is not checked quietly. The refresh
+// button reads them at any time. Expired RecMan links are renewed when a recording plays.
+#define PAGE_FRESH (30 * 60)
+#define COURSES_FRESH (12 * 3600)
 #define MAX_STREAMS 1024
 #define MAX_POSITIONS 1024
 
@@ -437,6 +442,7 @@ static void save_course(void) {
     char *text = malloc(cap);
     if (!text) return;
     text[0] = '\0';
+    if (CO.updated) len += snprintf(text + len, cap - len, "U\t%lld\n", CO.updated);
     for (int i = 0; i < CO.nsources; i++) len += snprintf(text + len, cap - len, "S\t%s\t%s\n", CO.sources[i].title, CO.sources[i].url);
     for (int i = 0; i < CO.nmaterials; i++) {
         CourseFile *m = &CO.materials[i];
@@ -455,13 +461,16 @@ static void save_course(void) {
 
 static void load_course(int id) {
     CO.nsources = CO.nrecs = CO.nmaterials = 0;
+    CO.updated = 0;
     char path[2100];
     course_file(id, path, sizeof(path));
     char *text = read_file(path), *save = NULL;
     for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
         char *f[10];
         int n = split(line, f, 10);
-        if (!strcmp(f[0], "S") && n >= 3 && CO.nsources < MAX_SOURCES) {
+        if (!strcmp(f[0], "U") && n >= 2) {
+            CO.updated = atoll(f[1]);
+        } else if (!strcmp(f[0], "S") && n >= 3 && CO.nsources < MAX_SOURCES) {
             Source *s = &CO.sources[CO.nsources++];
             memset(s, 0, sizeof(*s));
             COPY(s->title, f[1]);
@@ -473,7 +482,7 @@ static void load_course(int id) {
             COPY(m->name, f[3]);
             COPY(m->file, f[4]);
             COPY(m->url, f[5]);
-        } else if (!strcmp(f[0], "R") && n >= 10 && CO.nrecs < MAX_RECS) {
+        } else if (!strcmp(f[0], "R") && n >= 9 && CO.nrecs < MAX_RECS) {
             Recording *r = &CO.recs[CO.nrecs++];
             r->source = atoi(f[1]);
             COPY(r->key, f[2]);
@@ -638,6 +647,7 @@ typedef struct {
     int source;              // OP_COURSE: the source being listed; OP_PLAY: the source relisted first
     bool listed_sources;     // OP_COURSE: the course page was read
     bool listed_materials;   // OP_COURSE: its files and links too
+    bool incomplete;         // OP_COURSE: a part could not be read (the page is not current)
     bool from_cache;         // OP_PLAY: the link came from the stream cache
     char key[160];           // OP_PLAY: the recording
     char path[2048];         // OP_STREAM: playback page; OP_PLAY: set once known
@@ -751,6 +761,10 @@ static void op_step(void) {
             break;
         }
         CO.course_loading = false;
+        if (!op.incomplete) {   // read in full: current for a while
+            CO.updated = (long long)time(NULL);
+            save_course();
+        }
         op_end();
         break;
     }
@@ -1003,6 +1017,7 @@ static void got_result(int kind, WebState st, char *res) {
             save_course();
         } else {
             snprintf(CO.course_error, sizeof(CO.course_error), "%s", res && res[0] ? res : "WeBeep did not answer");
+            op.incomplete = true;
         }
         op.listed_materials = true;   // the recordings are still worth reading
         op_step();
@@ -1014,6 +1029,7 @@ static void got_result(int kind, WebState st, char *res) {
                 CO.sources[op.source].loading = false;
                 CO.sources[op.source].failed = true;
                 snprintf(CO.course_error, sizeof(CO.course_error), "%s", res && res[0] ? res : "RecMan did not answer");
+                op.incomplete = true;
             }
             save_course();
             op.source++;
@@ -1611,6 +1627,12 @@ void courses_sign_in(void) {
 
 void courses_refresh(bool may_sign_in) {
     if (op.kind == OP_COURSES) return;
+    if (!may_sign_in) {   // a quiet check: not when the list was read recently (in this run or an earlier one)
+        char path[2100];
+        struct stat st;
+        cache_path(path, sizeof(path), "courses.tsv");
+        if (stat(path, &st) == 0 && difftime(time(NULL), st.st_mtime) < COURSES_FRESH) return;
+    }
     op_start((Op){ .kind = OP_COURSES, .may_sign_in = may_sign_in });
 }
 
@@ -1646,6 +1668,8 @@ void courses_open(int i) {
         CO.course_error[0] = '\0';
         load_course(CO.courses[i].id);
     }
+    long long age = (long long)time(NULL) - CO.updated;
+    if (CO.updated && age >= 0 && age < PAGE_FRESH) return;   // read moments ago: shown as saved
     courses_reload();
 }
 

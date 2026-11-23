@@ -22,13 +22,16 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   form with the course name and the slides folder; once the notes exist the button opens them. The sign-in stays in eLecTra's own browser data until you sign out,
   including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
   `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
-  (`polimi/`). `ELECTRA_DEBUG_WEB=1` traces the hidden
+  (`polimi/`). A course page read in the last 30 minutes opens as saved, without asking WeBeep and
+  RecMan again (its subtitle says when it was read; the refresh button reads it anew), and the
+  course list is checked quietly at most every 12 hours. `ELECTRA_DEBUG_WEB=1` traces the hidden
   browser on stderr.
 - **Settings** (`Cmd+,`): saved at once to `~/.config/eLecTra/config`, the file `electra` reads too.
-  - *Course recordings*: **stream** (default) reads only the sound from Webex into a temporary WAV
-    (deleted once its notes are written, or when eLecTra quits), and the notes' video badges open
-    the recording on Webex at that moment; **download** saves the video as
-    `<course folder>/Recordings/<date> <title>.mp4` and the notes link to the file.
+  - *Course recordings*: **download** saves the video as
+    `<course folder>/Recordings/<date> <title>.mp4` and the notes link to the file; **on demand**
+    (default) reads only the sound from Webex into a temporary WAV (deleted once its notes are
+    written, or when eLecTra quits), and the notes' video badges open the recording on Webex at
+    that moment. (In the config file: `RECORDINGS=download|stream`, `DOCUMENTS=download|stream`.)
   - *Course documents*: **download** (default) saves the PDFs in the course folder, which is the
     slides folder; **on demand** fetches them into a temporary folder for each transcription and
     the notes' slide badges link to WeBeep (eLecTra opens them with your sign-in, at the page).

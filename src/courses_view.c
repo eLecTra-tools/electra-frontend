@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 static float list_scroll, course_scroll, files_scroll;
 static int course_tab;   // 0 recordings, 1 materials
@@ -536,6 +537,15 @@ void draw_courses_view(Rectangle r) {
         ui_text_in(F.title, c->name, (Rectangle){ back.x + 38, r.y + 18, r.width - (back.x + 38 - r.x) - 150, 34 }, 0, T.text);
         char sub[256];
         snprintf(sub, sizeof(sub), "%s%s%s", c->detail, c->detail[0] && c->year[0] ? "  -  " : "", c->year);
+        // when the page was read, so that a list shown as saved is not taken for a fresh one
+        long long age = CO.updated ? (long long)time(NULL) - CO.updated : -1;
+        char when[64] = "";
+        if (CO.course_loading) snprintf(when, sizeof(when), "updating...");
+        else if (age >= 0 && age < 60) snprintf(when, sizeof(when), "updated just now");
+        else if (age >= 0 && age < 3600) snprintf(when, sizeof(when), "updated %lld min ago", age / 60);
+        else if (age >= 0 && age < 48 * 3600) snprintf(when, sizeof(when), "updated %lld h ago", age / 3600);
+        else if (age >= 0) snprintf(when, sizeof(when), "updated %lld days ago", age / 86400);
+        if (when[0]) snprintf(sub + strlen(sub), sizeof(sub) - strlen(sub), "%s%s", sub[0] ? "  -  " : "", when);
         ui_text_in(F.ui, sub, (Rectangle){ r.x + pad, r.y + 50, r.width - 2 * pad - 120, 20 }, 0, T.muted);
     } else {
         header(r, "Courses", CO.supported ? "Lecture recordings from WeBeep, played here without downloading them" : "");
