@@ -177,6 +177,25 @@ expect courses.sources == 2
 expect courses.recordings == 3
 expect courses.error == ""
 screenshot shot_course.png
+expect courses.materials == 4
+# the files and links of the course page: download, open, use as slides
+click Materials
+wait-for "00 - Intro.pdf"
+screenshot shot_materials.png
+click "00 - Intro.pdf"
+wait-until active.title == "00 - Intro" 10
+expect view == library
+view courses
+click "button:Download all (2)"
+wait-until courses.downloads == 0 10
+wait-until toast ~ "Cannot download 01 - Missing.pdf" 5
+wait-for "button:Download all (1)" 2
+click "icon:Use as the slides of a new transcription"
+wait-until view == new 5
+expect form.slides ~ "Lecture Slides/00 - Intro.pdf"
+expect form.course == "Artificial Neural Networks and Deep Learning"
+view courses
+click Recordings
 # a recording streams into a tab
 click "Lecture 9: Transfer Learning"
 wait-until active.title == "Lecture 9: Transfer Learning" 10

@@ -90,5 +90,12 @@ printf '%s\n' \
 printf '%s\n' $'fake://webex/rec1\trec1.mp4\t0\t1\t1\t30000\tLecture 9' > stream-rec1.tsv
 printf '%s\n' $'fake://webex/rec2\trec2-missing.mp4\t0\t1\t1\t30000\tWarm-up' > stream-rec2.tsv
 echo SIGN-IN > sources-102.tsv
+cp ../slides.pdf slides.pdf
+printf 'Lezioni: lunedi e giovedi\n' > schedule.txt
+printf '%s\n' \
+    $'L\tCourse Aim & Organization\t\tLectures calendar\t\thttps://calendar.example.com/anndl' \
+    $'F\tMateriali\tLecture Slides\t00 - Intro.pdf\t00 - Intro.pdf\tfake://file/slides.pdf' \
+    $'F\tMateriali\tLecture Slides\t01 - Missing.pdf\t01 - Missing.pdf\tfake://file/missing.pdf' \
+    $'F\tMateriali\t\tCourse schedule\tschedule.txt\tfake://file/schedule.txt' > materials-101.tsv
 cd ..
 echo "fixtures ready in $DIR"

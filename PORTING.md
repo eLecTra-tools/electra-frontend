@@ -162,5 +162,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   embedded browser with persistent cookies and "run async JS in the page": WebKitGTK
   (`webkit_web_view_evaluate_javascript`) on Linux, WebView2 (`ExecuteScriptAsync`) on Windows.
   Everything else (`courses.c`, the view, the stream player) is portable C.
+- Course files download through the same browser (`web_download`: `WKDownload`, macOS 11.3+), so
+  they carry the session cookies. A port needs the equivalent (WebKitGTK `webkit_web_view_download_uri`,
+  WebView2 `DownloadStarting`). The default folder is `$HOME/Documents/eLecTra` (POSIX `HOME`; Windows
+  would want the Documents known folder).
 - Streams are plain HTTPS MP4 opened by FFmpeg (`vdec_open_cancellable`: reconnect options, a
   20 s read timeout, an interrupt callback for closing), so they work wherever FFmpeg has TLS.

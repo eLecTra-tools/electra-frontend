@@ -17,6 +17,7 @@
 #define MAX_COURSES 128
 #define MAX_SOURCES 16
 #define MAX_RECS 512
+#define MAX_MATERIALS 512
 #define LINK_LEN 1024
 
 typedef struct {
@@ -44,6 +45,18 @@ typedef struct {
     int source;
 } Recording;
 
+// A file or a link the teachers put on the course page
+typedef struct {
+    char section[128];       // the course page section ("Materiali")
+    char folder[128];        // the WeBeep folder holding it, "" if it is on its own
+    char name[256];          // as shown on WeBeep
+    char file[256];          // file name; "" for a web link
+    char url[LINK_LEN];
+} CourseFile;
+
+enum { MAT_REMOTE, MAT_QUEUED, MAT_DOWNLOADING, MAT_LOCAL };
+enum { THEN_NOTHING, THEN_OPEN, THEN_SLIDES };   // what to do with a file once it is here
+
 typedef struct {
     bool supported;          // the platform has the embedded browser
     bool signed_in;          // a course list was read (now or in an earlier run)
@@ -62,6 +75,9 @@ typedef struct {
     int nsources;
     Recording recs[MAX_RECS];
     int nrecs;
+    CourseFile materials[MAX_MATERIALS];
+    int nmaterials;
+    bool materials_loading;
 
     char opening[160];       // key of the recording being opened, "" if none
     char opening_step[64];   // "Signing in", "Connecting", ...
@@ -97,6 +113,17 @@ typedef struct {
 } StreamReady;
 bool courses_take_stream(StreamReady *out);          // a stream opened and ready for a tab
 bool courses_take_message(char *out, int outlen);    // an error to show, one at a time
+
+// Course materials: files are downloaded with the user's WeBeep session into
+// <materials folder>/<course>/[<WeBeep folder>/]<file> (~/Documents/eLecTra, or $ELECTRA_MATERIALS_DIR)
+void courses_course_dir(char *out, int outlen);   // the open course's folder
+void courses_material_path(const CourseFile *m, char *out, int outlen);
+int courses_material_state(const CourseFile *m, double *progress);   // MAT_*
+void courses_material_get(const CourseFile *m, int then);            // a link opens in the browser
+void courses_download_all(void);                                    // every file not here yet
+int courses_downloads_active(void);
+// A file arrived for THEN_OPEN / THEN_SLIDES, or a link to open (then == THEN_OPEN, path a URL)
+bool courses_take_file(char *path, int pathlen, int *then);
 
 // Playing positions of streams
 const char *courses_stream_of(const Recording *r);   // its playback path, if it was played before

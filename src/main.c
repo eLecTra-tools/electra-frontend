@@ -1486,6 +1486,21 @@ static void poll_courses(void) {
     while (courses_take_stream(&s)) add_stream(&s);
     char msg[512];
     if (courses_take_message(msg, sizeof(msg))) toast(true, "%s", msg);
+    char file[PATH_LEN];
+    int then;
+    if (courses_take_file(file, sizeof(file), &then)) {   // course material downloaded, or a link
+        if (then == THEN_SLIDES) {
+            snprintf(A.slides, sizeof(A.slides), "%s", file);
+            if (CO.open >= 0) snprintf(A.course, sizeof(A.course), "%s", CO.courses[CO.open].name);
+            app_save_settings();
+            A.view = VIEW_NEW;
+            toast(false, "Slides set: %s", base_name(file));
+        } else if (strncmp(file, "http", 4) != 0 && ends_with_ci(file, ".pdf")) {
+            app_open(file, -1, -1, true);
+        } else {
+            plat_open(file);
+        }
+    }
 
     static double last_save;
     static char retried[PATH_LEN];   // one new link per failure, not one per frame

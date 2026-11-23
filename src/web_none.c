@@ -8,6 +8,9 @@ bool web_start(const char *url, const char *want, const char *js, const char *ar
 WebState web_poll(char **result) { return WEB_IDLE; }
 bool web_at(const char *want) { return false; }
 void web_add_hop(const char *from, const char *to) {}
+int web_download(const char *url, const char *path) { return 0; }
+WebState web_download_poll(int handle, double *progress, char *msg, int msglen) { return WEB_FAILED; }
+void web_download_cancel(int handle) {}
 bool web_signing_in(void) { return false; }
 void web_cancel(void) {}
 void web_blank(void) {}

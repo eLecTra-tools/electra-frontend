@@ -585,6 +585,10 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
         L(0.26f, 0.5f, 0.26f, 0.7f); L(0.74f, 0.5f, 0.74f, 0.7f); L(0.25f, 0.7f, 0.51f, 0.8f); L(0.49f, 0.8f, 0.75f, 0.7f);
         L(0.88f, 0.43f, 0.88f, 0.68f);
         break;
+    case ICON_DOWNLOAD:   // arrow into a tray
+        L(0.5f, 0.14f, 0.5f, 0.62f); L(0.29f, 0.42f, 0.51f, 0.63f); L(0.49f, 0.63f, 0.71f, 0.42f);
+        L(0.16f, 0.62f, 0.16f, 0.84f); L(0.15f, 0.84f, 0.85f, 0.84f); L(0.84f, 0.84f, 0.84f, 0.62f);
+        break;
     case ICON_CHEVRON:
         L(0.38f, 0.22f, 0.66f, 0.5f); L(0.66f, 0.5f, 0.38f, 0.78f);
         break;

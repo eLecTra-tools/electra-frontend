@@ -31,6 +31,14 @@ WebState web_poll(char **result);
 // whose only choice is a link to the single sign-on (which may then pass without the user)
 void web_add_hop(const char *from, const char *to);
 
+// Downloads url with the browser's session into `path` (folders are created; an existing file is
+// replaced once the download completes). Returns a handle > 0, or 0 when it cannot start.
+int web_download(const char *url, const char *path);
+// WEB_BUSY with *progress in 0..1 (-1 while the size is unknown), WEB_DONE, or WEB_FAILED with the
+// reason in msg. After DONE or FAILED the handle is gone.
+WebState web_download_poll(int handle, double *progress, char *msg, int msglen);
+void web_download_cancel(int handle);
+
 bool web_at(const char *want);   // idle on a loaded page whose address contains `want`
 bool web_signing_in(void);       // the sign-in window is open, waiting for the user
 void web_cancel(void);

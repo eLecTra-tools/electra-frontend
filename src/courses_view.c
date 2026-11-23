@@ -2,14 +2,17 @@
 #include "app.h"
 #include "courses.h"
 #include "input.h"
+#include "platform.h"
 #include "ui.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
-static float list_scroll, course_scroll;
+static float list_scroll, course_scroll, files_scroll;
+static int course_tab;   // 0 recordings, 1 materials
 static int scrolled_course = -1;
 
 static void fmt_clock(double s, char *out, int outlen) {
@@ -216,11 +219,167 @@ static void recording_row(Rectangle it, const Recording *rec, bool hover) {
     ui_text_in(F.bold, rec->title, (Rectangle){ x, it.y + 28, right - x, 22 }, 0, T.text);
 }
 
+static const char *extension(const CourseFile *m) {
+    const char *dot = strrchr(m->file, '.');
+    return dot && strlen(dot) <= 6 ? dot + 1 : "";
+}
+
+static bool is_pdf(const CourseFile *m) { return !strcasecmp(extension(m), "pdf"); }
+
+// visible: entirely inside the list (registered for scripts); in_list: the pointer is over the list
+static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_list) {
+    bool hover = ui_hover(it) && in_list;
+    ui_rounded(it, 0.2f, hover ? T.surface_hi : T.surface);
+    bool link = !m->file[0];
+    double progress = -1;
+    int st = courses_material_state(m, &progress);
+    ui_icon(link ? ICON_EXTERNAL : ICON_DOC, (Rectangle){ it.x + 14, it.y + (it.height - 18) / 2, 18, 18 }, st == MAT_LOCAL ? T.accent : T.muted);
+    float x = it.x + 44, right = it.x + it.width - 12;
+
+    // right side, from the edge: the slides button (PDFs), then the state
+    Rectangle slides = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
+    bool slides_btn = is_pdf(m);
+    if (slides_btn) right -= 38;
+    Rectangle state = { right - 110, it.y, 110, it.height };
+    if (link) ui_text_in(F.small, "Opens in the browser", state, 2, T.faint);
+    else if (st == MAT_LOCAL) {
+        ui_icon(ICON_CHECK, (Rectangle){ state.x + state.width - 14, state.y + (state.height - 14) / 2, 14, 14 }, T.success);
+        ui_text_in(F.small, "Downloaded", (Rectangle){ state.x, state.y, state.width - 20, state.height }, 2, T.muted);
+    } else if (st == MAT_QUEUED) ui_text_in(F.small, "Waiting...", state, 2, T.muted);
+    else if (st == MAT_DOWNLOADING) {
+        Rectangle bar = { state.x + 20, state.y + state.height / 2 - 2, state.width - 20, 4 };
+        ui_rounded(bar, 1, T.border);
+        if (progress >= 0) ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)progress, bar.height }, 1, T.accent);
+        else ui_spinner((Vector2){ bar.x - 10, bar.y + 2 }, 5, T.accent);
+    } else {
+        ui_icon(ICON_DOWNLOAD, (Rectangle){ state.x + state.width - 16, state.y + (state.height - 16) / 2, 16, 16 }, hover ? T.text : T.faint);
+    }
+    right = state.x - 10;
+
+    const char *ext = extension(m);
+    float lx = x;
+    if (ext[0]) {
+        char up[8];
+        snprintf(up, sizeof(up), "%s", ext);
+        for (char *p = up; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+        float w = ui_measure(F.tiny, up).x + 10;
+        Rectangle chip = { right - w, it.y + (it.height - 16) / 2, w, 16 };
+        ui_rounded(chip, 0.5f, T.panel);
+        ui_text_in(F.tiny, up, chip, 1, T.muted);
+        right -= w + 10;
+    }
+    ui_text_in(F.ui, m->name, (Rectangle){ lx, it.y, right - lx, it.height }, 0, T.text);
+
+    bool on_slides = false;
+    if (slides_btn) {
+        on_slides = ui_hover(slides);
+        char tip[96];
+        snprintf(tip, sizeof(tip), "Use as the slides of a new transcription");
+        if (ui_icon_button(slides, ICON_SLIDES, tip, visible)) courses_material_get(m, THEN_SLIDES);
+    }
+    if (hover && !on_slides) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        ui_tooltip(link ? m->url : st == MAT_LOCAL ? "Open" : "Download and open");
+    }
+    // the last widget to see a press owns it: the row must not take the press from its button
+    if (on_slides) {
+        if (visible) ui_register("item", m->name, NULL, it, true);
+    } else if (ui_clicked(it, visible ? m->name : NULL) && in_list) {
+        courses_material_get(m, THEN_OPEN);
+    }
+}
+
+static void draw_materials(Rectangle r, float top) {
+    float pad = 28;
+    Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    if (CO.nmaterials == 0) {
+        if (CO.materials_loading) waiting_line((Rectangle){ list.x, list.y + 20, list.width, 30 }, "Reading the course page...");
+        else ui_text_in(F.ui, "No files or links on this course page", (Rectangle){ list.x, list.y + 20, list.width, 24 }, 1, T.muted);
+        return;
+    }
+    const float row_h = 44, head_h = 42, sub_h = 30;
+    float content = 20;
+    for (int i = 0; i < CO.nmaterials; i++) {
+        const CourseFile *m = &CO.materials[i], *p = i ? &CO.materials[i - 1] : NULL;
+        if (!p || strcmp(p->section, m->section)) content += head_h;
+        if (m->folder[0] && (!p || strcmp(p->folder, m->folder) || strcmp(p->section, m->section))) content += sub_h;
+        content += row_h + 4;
+    }
+    float y = list.y - scroll_area(list, &files_scroll, content);
+    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    for (int i = 0; i < CO.nmaterials; i++) {
+        const CourseFile *m = &CO.materials[i], *p = i ? &CO.materials[i - 1] : NULL;
+        if (!p || strcmp(p->section, m->section)) {
+            if (y + head_h > list.y && y < list.y + list.height) ui_text(F.bold, m->section[0] ? m->section : "Course page", list.x + pad, y + 16, T.text);
+            y += head_h;
+        }
+        if (m->folder[0] && (!p || strcmp(p->folder, m->folder) || strcmp(p->section, m->section))) {
+            if (y + sub_h > list.y && y < list.y + list.height) {
+                ui_icon(ICON_FOLDER, (Rectangle){ list.x + pad, y + 7, 16, 16 }, T.muted);
+                ui_text_in(F.small, m->folder, (Rectangle){ list.x + pad + 24, y, list.width - 2 * pad - 24, sub_h }, 0, T.muted);
+            }
+            y += sub_h;
+        }
+        Rectangle it = { list.x + pad - 8 + (m->folder[0] ? 16 : 0), y, list.width - 2 * pad + 16 - (m->folder[0] ? 16 : 0), row_h };
+        y += row_h + 4;
+        if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
+        bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+        file_row(it, m, visible, ui_hover(list));
+    }
+    EndScissorMode();
+}
+
+// "Recordings 37 | Materials 14"
+static float course_tabs(Rectangle r, float top) {
+    float pad = 28, x = r.x + pad;
+    const char *names[2] = { "Recordings", "Materials" };
+    int counts[2] = { CO.nrecs, CO.nmaterials };
+    bool busy[2] = { CO.course_loading && CO.materials_loading == false && CO.nsources > 0, CO.materials_loading };
+    for (int i = 0; i < 2; i++) {
+        char label[64];
+        snprintf(label, sizeof(label), "%s  %d", names[i], counts[i]);
+        float w = ui_measure(F.bold, label).x + 28 + (busy[i] ? 18 : 0);
+        Rectangle t = { x, top, w, 32 };
+        bool on = course_tab == i, hover = ui_hover(t);
+        ui_rounded(t, 0.5f, on ? T.accent_soft : hover ? T.surface : T.bg);
+        ui_text_in(F.bold, label, (Rectangle){ t.x + 14, t.y, w - 28, t.height }, 0, on ? T.accent_hi : T.muted);
+        if (busy[i]) ui_spinner((Vector2){ t.x + w - 18, t.y + 16 }, 5, T.accent);
+        if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        if (ui_clicked(t, names[i])) course_tab = i;
+        x += w + 8;
+    }
+    if (course_tab == 1 && CO.nmaterials > 0) {   // right side: the course's folder
+        float rx = r.x + r.width - pad;
+        char dir[2048];
+        courses_course_dir(dir, sizeof(dir));
+        int missing = 0;
+        for (int i = 0; i < CO.nmaterials; i++)
+            missing += CO.materials[i].file[0] && courses_material_state(&CO.materials[i], NULL) == MAT_REMOTE;
+        if (ui_icon_button((Rectangle){ rx - 30, top + 1, 30, 30 }, ICON_FOLDER, "Show the course folder in Finder", DirectoryExists(dir)))
+            plat_reveal(dir);
+        rx -= 40;
+        char label[48];
+        snprintf(label, sizeof(label), missing ? "Download all (%d)" : "All downloaded", missing);
+        float w = ui_measure(F.ui, label).x + 48;
+        if (ui_button((Rectangle){ rx - w, top, w, 32 }, label, BTN_SECONDARY, ICON_DOWNLOAD) && missing) courses_download_all();
+    }
+    return top + 46;
+}
+
 static void draw_course(Rectangle r, float top) {
     float pad = 28;
     if (scrolled_course != CO.open) {
-        course_scroll = 0;
+        course_scroll = files_scroll = 0;
         scrolled_course = CO.open;
+    }
+    top = course_tabs(r, top);
+    if (course_tab == 1) {
+        if (CO.course_error[0]) {
+            ui_text_in(F.small, CO.course_error, (Rectangle){ r.x + pad, top - 8, r.width - 2 * pad, 18 }, 0, T.danger);
+            top += 14;
+        }
+        draw_materials(r, top);
+        return;
     }
     if (CO.course_error[0]) {
         Rectangle e = { r.x + pad, top, r.width - 2 * pad, 36 };

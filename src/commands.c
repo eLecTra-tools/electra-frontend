@@ -89,8 +89,9 @@ static void courses_json(SB *sb) {
     sb_json_str(sb, CO.error);
     sb_printf(sb, ",\"count\":%d,\"open\":", CO.ncourses);
     sb_json_str(sb, CO.open >= 0 ? CO.courses[CO.open].name : "");
-    sb_printf(sb, ",\"course_loading\":%s,\"sources\":%d,\"recordings\":%d,\"opening\":%s}", CO.course_loading ? "true" : "false",
+    sb_printf(sb, ",\"course_loading\":%s,\"sources\":%d,\"recordings\":%d,\"opening\":%s", CO.course_loading ? "true" : "false",
               CO.nsources, CO.nrecs, CO.opening[0] ? "true" : "false");
+    sb_printf(sb, ",\"materials\":%d,\"downloads\":%d}", CO.nmaterials, courses_downloads_active());
 }
 
 static void tab_json(SB *sb, int i) {
@@ -254,6 +255,8 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "courses.sources")) return OUT("%d", CO.nsources);
     if (!strcmp(key, "courses.recordings")) return OUT("%d", CO.nrecs);
     if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");
+    if (!strcmp(key, "courses.materials")) return OUT("%d", CO.nmaterials);
+    if (!strcmp(key, "courses.downloads")) return OUT("%d", courses_downloads_active());
     if (!strncmp(key, "active.", 7)) {
         const char *k = key + 7;
         if (!strcmp(k, "index")) return OUT("%d", t ? A.active + 1 : 0);

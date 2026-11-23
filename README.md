@@ -12,8 +12,13 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   credentials, on the university's own page in a small window), then browse your WeBeep courses by
   academic year and each course's recordings (from RecMan and Webex links on the course page). A
   recording streams into a player tab without being downloaded and resumes where you left it; an
-  expired Webex link is renewed on its own. The sign-in stays in eLecTra's own browser data until you
-  sign out; lists and positions are cached in the config folder (`polimi/`).
+  expired Webex link is renewed on its own. The **Materials** tab lists the files and links the
+  teachers put on the course page (by section and folder): a file downloads with your WeBeep session
+  into `~/Documents/eLecTra/<course>/` (`ELECTRA_MATERIALS_DIR` to change it) and opens (PDFs in a
+  tab); "Download all" fetches the rest, and the slides button of a PDF makes it the slides of a new
+  transcription. The sign-in stays in eLecTra's own browser data until you sign out; lists and
+  positions are cached in the config folder (`polimi/`). `ELECTRA_DEBUG_WEB=1` traces the hidden
+  browser on stderr.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh

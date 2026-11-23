@@ -242,6 +242,99 @@ static BOOL is_login_page(NSURL *url) {
 
 static ElectraWeb *W;
 
+/* ---------------------------------------------------------------- downloads */
+
+@interface ElectraDownload : NSObject <WKDownloadDelegate>
+@property int handle;
+@property(copy) NSString *path;
+@property(strong) WKDownload *download;
+@property WebState state;
+@property(copy) NSString *message;
+@end
+
+@implementation ElectraDownload
+
+- (NSString *)partial { return [self.path stringByAppendingString:@".download"]; }
+
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+    suggestedFilename:(NSString *)suggestedFilename completionHandler:(void (^)(NSURL *))completionHandler {
+    NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 200;
+    BOOL html = [response.MIMEType isEqualToString:@"text/html"] && ![self.path.pathExtension.lowercaseString hasPrefix:@"htm"];
+    if (status >= 400 || html) {   // an error page, or a sign-in page instead of the file
+        self.state = WEB_FAILED;
+        self.message = status >= 400 ? [NSString stringWithFormat:@"the server answered %ld", (long)status] : @"sign-in needed";
+        completionHandler(nil);
+        return;
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:self.path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm removeItemAtPath:[self partial] error:nil];
+    completionHandler([NSURL fileURLWithPath:[self partial]]);
+}
+
+- (void)downloadDidFinish:(WKDownload *)download {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *err = nil;
+    [fm removeItemAtPath:self.path error:nil];
+    if ([fm moveItemAtPath:[self partial] toPath:self.path error:&err]) self.state = WEB_DONE;
+    else {
+        self.state = WEB_FAILED;
+        self.message = err.localizedDescription;
+    }
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
+    [NSFileManager.defaultManager removeItemAtPath:[self partial] error:nil];
+    if (self.state == WEB_BUSY) {
+        self.state = WEB_FAILED;
+        self.message = error.localizedDescription;
+    }
+}
+
+@end
+
+static NSMutableDictionary<NSNumber *, ElectraDownload *> *downloads;
+
+int web_download(const char *url, const char *path) {
+    if (!W) W = [ElectraWeb new];
+    if (!downloads) downloads = [NSMutableDictionary new];
+    NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (!u) return 0;
+    static int next;
+    ElectraDownload *d = [ElectraDownload new];
+    d.handle = ++next;
+    d.path = [NSString stringWithUTF8String:path];
+    d.state = WEB_BUSY;
+    downloads[@(d.handle)] = d;
+    [W.view startDownloadUsingRequest:[NSURLRequest requestWithURL:u] completionHandler:^(WKDownload *download) {
+        download.delegate = d;
+        d.download = download;
+    }];
+    return d.handle;
+}
+
+WebState web_download_poll(int handle, double *progress, char *msg, int msglen) {
+    ElectraDownload *d = downloads[@(handle)];
+    if (!d) {
+        snprintf(msg, msglen, "unknown download");
+        return WEB_FAILED;
+    }
+    NSProgress *p = d.download.progress;
+    *progress = p && p.totalUnitCount > 0 ? p.fractionCompleted : -1;
+    if (d.state == WEB_BUSY) return WEB_BUSY;
+    snprintf(msg, msglen, "%s", d.message ? d.message.UTF8String : "");
+    [downloads removeObjectForKey:@(handle)];
+    return d.state;
+}
+
+void web_download_cancel(int handle) {
+    ElectraDownload *d = downloads[@(handle)];
+    if (!d) return;
+    d.state = WEB_FAILED;
+    [d.download cancel:^(NSData *resumeData) {}];
+    [downloads removeObjectForKey:@(handle)];
+}
+
 bool web_supported(void) { return true; }
 
 bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout) {
