@@ -80,10 +80,18 @@ static const char *JS_RECMAN =
 // download allowed, playback allowed, duration (ms), name.
 static const char *JS_STREAM =
     "document.querySelectorAll('video, audio').forEach(v => { v.muted = true; v.pause(); });\n"
-    "const id = (location.pathname.match(/recording\\/(?:play\\/)?([0-9a-f]{32})/) || [])[1];\n"
-    "if (!id) throw new Error('Not a Webex recording page');\n"
+    // Webex lands on /recording/playback/<id>, then rewrites it to /recording/<id>/playback
+    "const sleep = ms => new Promise(r => setTimeout(r, ms));\n"
+    "for (let i = 0; i < 30 && !/\\/[0-9a-f]{32}\\/playback/.test(location.pathname); i++) await sleep(200);\n"
+    "const id = (location.pathname.match(/\\/([0-9a-f]{32})(?:\\/|$)/) || [])[1];\n"
+    "if (!id) throw new Error('Not a Webex recording page: ' + location.host + location.pathname);\n"
     "const site = (location.pathname.match(/sites\\/([^/]+)/) || [])[1] || location.hostname.split('.')[0];\n"
-    "const r = await fetch(`/webappng/api/v1/recordings/${id}/stream?siteurl=${site}`, {credentials: 'include'});\n"
+    "let r, err;\n"
+    "for (let i = 0; i < 3 && !r; i++) {\n"
+    "  try { r = await fetch(`/webappng/api/v1/recordings/${id}/stream?siteurl=${site}`, {credentials: 'include'}); }\n"
+    "  catch (e) { err = e; await sleep(1000); }\n"
+    "}\n"
+    "if (!r) throw new Error(err.message + ' at ' + location.host + location.pathname);\n"
     "if (!r.ok) throw new Error('Webex answered ' + r.status);\n"
     "const s = await r.json();\n"
     "const clean = v => String(v ?? '').replace(/[\\t\\r\\n]+/g, ' ').trim();\n"
@@ -937,6 +945,11 @@ void courses_init(void) {
     fake_dir = getenv("ELECTRA_FAKE_POLIMI");
     if (fake_dir && !fake_dir[0]) fake_dir = NULL;
     CO.supported = fake_dir || web_supported();
+    static bool hops;
+    if (!fake_dir && CO.supported && !hops) {   // WeBeep's login page offers a single button: Polimi login
+        hops = true;
+        web_add_hop("webeep.polimi.it/login/index.php", "https://webeep.polimi.it/auth/shibboleth/index.php");
+    }
     char path[2100];
     cache_path(path, sizeof(path), "courses.tsv");
     char *text = read_file(path);

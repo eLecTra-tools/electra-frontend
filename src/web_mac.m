@@ -4,12 +4,23 @@
 
 #include "web.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SETTLE 1.2   // seconds a page must stay put before it counts as where the browser stopped
 
 static double now_s(void) { return [NSDate timeIntervalSinceReferenceDate]; }
+
+// ELECTRA_DEBUG_WEB=1: what the hidden browser does, on stderr (addresses without their query,
+// which can hold session tokens)
+static void dbg(NSString *what, NSURL *url) {
+    static int on = -1;
+    if (on < 0) on = getenv("ELECTRA_DEBUG_WEB") != NULL;
+    if (!on) return;
+    fprintf(stderr, "web %.3f %s %s%s\n", fmod(now_s(), 1000), what.UTF8String, url.host ? url.host.UTF8String : "",
+            url.path ? url.path.UTF8String : "");
+}
 
 @interface ElectraWeb : NSObject <WKNavigationDelegate, WKUIDelegate, NSWindowDelegate>
 @property(strong) WKWebView *view;
@@ -18,8 +29,11 @@ static double now_s(void) { return [NSDate timeIntervalSinceReferenceDate]; }
 @property(copy) NSString *want, *js, *arg;
 @property WebState state;
 @property char *result;
-@property double deadline, timeout, settledAt;
+@property double deadline, timeout, settledAt, scriptAt;
+@property int reruns;
 @property BOOL scripting, shown, maySignIn;
+@property(strong) NSMutableArray<NSArray<NSString *> *> *hops;
+@property(strong) NSMutableSet<NSString *> *hopped;   // hops taken in this task (never twice)
 @end
 
 @implementation ElectraWeb
@@ -43,11 +57,14 @@ static double now_s(void) { return [NSDate timeIntervalSinceReferenceDate]; }
     _window.delegate = self;
     _window.contentView = _view;
     _state = WEB_IDLE;
+    _hops = [NSMutableArray new];
+    _hopped = [NSMutableSet new];
     return self;
 }
 
 - (void)finish:(WebState)st message:(NSString *)msg {
     if (self.state != WEB_BUSY) return;
+    dbg([NSString stringWithFormat:@"finish %d %@ at", st, st == WEB_DONE ? [NSString stringWithFormat:@"(%lu chars)", (unsigned long)msg.length] : msg], self.view.URL);
     if (st != WEB_DONE) [self.view stopLoading];
     [self.timer invalidate];
     self.timer = nil;
@@ -90,9 +107,12 @@ static double now_s(void) { return [NSDate timeIntervalSinceReferenceDate]; }
 
 // ---- progress
 
+// Host and path only: sign-in hops carry the target page in their query
 - (BOOL)atWantedPage {
-    NSString *url = self.view.URL.absoluteString;
-    return url && [url rangeOfString:self.want].location != NSNotFound;
+    NSURL *u = self.view.URL;
+    if (!u.host) return NO;
+    NSString *url = [NSString stringWithFormat:@"%@%@", u.host, u.path ?: @""];
+    return [url rangeOfString:self.want].location != NSNotFound;
 }
 
 // Where users type credentials: Polimi's login, Webex's e-mail step, SPID and CIE providers
@@ -106,12 +126,25 @@ static BOOL is_login_page(NSURL *url) {
 - (void)runScript {
     if (self.scripting) return;
     self.scripting = YES;
+    self.scriptAt = now_s();
+    dbg(@"script in", self.view.URL);
     [self hideWindow];
+    NSString *startedOn = self.view.URL.absoluteString ?: @"";
     [self.view callAsyncJavaScript:self.js
                          arguments:@{ @"arg" : self.arg ?: @"" }
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:^(id value, NSError *error) {
+                     if (self.state != WEB_BUSY || !self.scripting) return;   // given up on (watchdog)
+                     dbg(error ? @"script failed in" : @"script done in", self.view.URL);
+                     // The page moved on while the script ran (a redirect, the site rewriting its address):
+                     // run it again in the new page, a few times at most
+                     BOOL moved = self.view.loading || ![self.view.URL.absoluteString ?: @"" isEqualToString:startedOn];
+                     if (error && moved && self.reruns < 3) {
+                         self.reruns++;
+                         self.scripting = NO;
+                         return;
+                     }
                      if (error) {
                          NSString *m = error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.localizedDescription;
                          [self finish:WEB_FAILED message:m];
@@ -122,14 +155,32 @@ static BOOL is_login_page(NSURL *url) {
 }
 
 - (void)tick:(NSTimer *)t {
-    if (self.state != WEB_BUSY || self.scripting) return;
+    if (self.state != WEB_BUSY) return;
+    if (self.scripting) {
+        // A page that navigates away can drop the script without ever answering
+        if (now_s() > self.deadline) [self finish:WEB_FAILED message:@"The page did not answer"];
+        else if (now_s() - self.scriptAt > 12 && self.reruns < 3) {
+            dbg(@"script lost, again in", self.view.URL);
+            self.reruns++;
+            self.scripting = NO;
+        }
+        return;
+    }
     if (!self.view.loading && [self atWantedPage]) {
-        [self runScript];
+        if (now_s() - self.scriptAt > 0.5) [self runScript];   // not again at once after an interrupted run
         return;
     }
     if (self.shown) return;   // the user is signing in: no time limit
     double now = now_s();
     if (!self.view.loading && self.settledAt > 0 && now - self.settledAt > SETTLE) {
+        NSString *here = [NSString stringWithFormat:@"%@%@", self.view.URL.host ?: @"", self.view.URL.path ?: @""];
+        for (NSArray<NSString *> *h in self.hops) {
+            if ([here rangeOfString:h[0]].location == NSNotFound || [self.hopped containsObject:h[0]]) continue;
+            [self.hopped addObject:h[0]];
+            self.settledAt = 0;
+            [self.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:h[1]]]];
+            return;
+        }
         if (is_login_page(self.view.URL)) {
             if (!self.maySignIn) [self finish:WEB_SIGN_IN message:@"Sign-in needed"];
             else [self showWindow];
@@ -145,6 +196,9 @@ static BOOL is_login_page(NSURL *url) {
 - (void)start:(NSString *)url {
     self.state = WEB_BUSY;
     self.scripting = NO;
+    [self.hopped removeAllObjects];
+    self.reruns = 0;
+    self.scriptAt = 0;
     self.settledAt = 0;
     self.deadline = now_s() + self.timeout;
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -155,11 +209,15 @@ static BOOL is_login_page(NSURL *url) {
 
 // ---- WKNavigationDelegate / WKUIDelegate
 
-- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation { self.settledAt = 0; }
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    self.settledAt = 0;
+    dbg(@"load", webView.URL);
+}
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     self.settledAt = now_s();
-    if (self.state == WEB_BUSY && !self.scripting && [self atWantedPage]) [self runScript];
+    dbg(@"loaded", webView.URL);
+    if (self.state == WEB_BUSY && !self.scripting && [self atWantedPage] && now_s() - self.scriptAt > 0.5) [self runScript];
 }
 
 - (void)failed:(NSError *)error {
@@ -210,6 +268,11 @@ WebState web_poll(char **result) {
 }
 
 bool web_signing_in(void) { return W && W.shown; }
+
+void web_add_hop(const char *from, const char *to) {
+    if (!W) W = [ElectraWeb new];
+    [W.hops addObject:@[ [NSString stringWithUTF8String:from], [NSString stringWithUTF8String:to] ]];
+}
 
 bool web_at(const char *want) {
     return W && W.state == WEB_IDLE && !W.view.loading && W.view.URL &&

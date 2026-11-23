@@ -7,6 +7,7 @@ bool web_supported(void) { return false; }
 bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout) { return false; }
 WebState web_poll(char **result) { return WEB_IDLE; }
 bool web_at(const char *want) { return false; }
+void web_add_hop(const char *from, const char *to) {}
 bool web_signing_in(void) { return false; }
 void web_cancel(void) {}
 void web_blank(void) {}

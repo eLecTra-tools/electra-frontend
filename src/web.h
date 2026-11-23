@@ -27,6 +27,10 @@ bool web_start(const char *url, const char *want, const char *js, const char *ar
 // caller frees it, and the browser is idle again.
 WebState web_poll(char **result);
 
+// When a page whose host+path contains `from` settles, go to `to` without asking: a sign-in page
+// whose only choice is a link to the single sign-on (which may then pass without the user)
+void web_add_hop(const char *from, const char *to);
+
 bool web_at(const char *want);   // idle on a loaded page whose address contains `want`
 bool web_signing_in(void);       // the sign-in window is open, waiting for the user
 void web_cancel(void);
