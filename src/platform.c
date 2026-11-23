@@ -1,5 +1,6 @@
 // platform.c - OS integration: open files, play videos at a timestamp, native file dialogs
 #include "platform.h"
+#include "resample.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 #ifdef __APPLE__
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <time.h>
 #endif
 #ifndef _WIN32
 #include <fcntl.h>
@@ -40,29 +42,48 @@ void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, 
     if (dark) ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setAppearance:"), dark);
 }
 // AppKit event types, masks and phases (NSEvent.h)
-enum { NS_SCROLL_WHEEL = 22, NS_MAGNIFY = 30 };
+enum { NS_LEFT_MOUSE_DOWN = 1, NS_SCROLL_WHEEL = 22, NS_MAGNIFY = 30 };
 enum { PHASE_BEGAN = 1, PHASE_STATIONARY = 2, PHASE_CHANGED = 4, PHASE_MAY_BEGIN = 32 };
 
 // Written by the event monitor and read by plat_gestures_take, both on the main thread
 static struct {
-    double dx, dy, magnify;
+    double dx, dy;               // mouse wheel: applied as it comes
+    Resampler scroll, magnify;   // trackpad: resampled to the frame clock (see resample.h)
     bool precise;
     unsigned long phase, momentum;
 } G;
 
 #define MSG(ret, obj, sel) ((ret (*)(id, SEL))objc_msgSend)((obj), sel_registerName(sel))
 
+static id nsstring(const char *s) {
+    return ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), s);
+}
+
+// The clock of NSEvent.timestamp: seconds since boot, not counting sleep
+static double uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+
+// When the event happened; its arrival time if the timestamp looks off
+static double event_time(id ev) {
+    double t = MSG(double, ev, "timestamp"), now = uptime();
+    return (now - t < -0.002 || now - t > 0.25) ? now : t;
+}
+
 bool plat_gestures_install(void) {
     id (^handler)(id) = ^id(id ev) {
         unsigned long type = MSG(unsigned long, ev, "type");
         if (type == NS_SCROLL_WHEEL) {
-            G.dx += MSG(double, ev, "scrollingDeltaX");
-            G.dy += MSG(double, ev, "scrollingDeltaY");
+            double dx = MSG(double, ev, "scrollingDeltaX"), dy = MSG(double, ev, "scrollingDeltaY");
             G.precise = MSG(BOOL, ev, "hasPreciseScrollingDeltas");
             G.phase = MSG(unsigned long, ev, "phase");
             G.momentum = MSG(unsigned long, ev, "momentumPhase");
+            if (G.precise) {
+                rs_add(&G.scroll, event_time(ev), dx, dy);
+            } else {
+                G.dx += dx;
+                G.dy += dy;
+            }
         } else if (type == NS_MAGNIFY) {
-            G.magnify += MSG(double, ev, "magnification");
+            rs_add(&G.magnify, event_time(ev), MSG(double, ev, "magnification"), 0);
         }
         return ev;   // the event still reaches the window as usual
     };
@@ -73,10 +94,60 @@ bool plat_gestures_install(void) {
 }
 
 void plat_gestures_take(PlatGestures *out) {
+    double now = uptime(), sx, sy, mag, unused;
+    rs_take(&G.scroll, now, &sx, &sy);
+    rs_take(&G.magnify, now, &mag, &unused);
     bool touching = G.phase & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED | PHASE_MAY_BEGIN);
     bool coasting = G.momentum & (PHASE_BEGAN | PHASE_STATIONARY | PHASE_CHANGED);
-    *out = (PlatGestures){ (float)G.dx, (float)G.dy, (float)G.magnify, G.precise, touching || coasting };
-    G.dx = G.dy = G.magnify = 0;
+    *out = (PlatGestures){ (float)(G.dx + sx), (float)(G.dy + sy), (float)mag, G.precise,
+                           touching || coasting || rs_pending(&G.scroll) || rs_pending(&G.magnify) };
+    G.dx = G.dy = 0;
+}
+
+// Waits for the next event (without taking it from the queue) for at most `seconds`. A click on the
+// title bar or a window edge is handed to AppKit right away, so moving and resizing start at once
+// instead of after the next frame; everything else is left for the toolkit's own event polling.
+void plat_wait_events(double seconds, float content_w, float content_h) {
+    id app = MSG(id, (id)objc_getClass("NSApplication"), "sharedApplication");
+    id until = ((id (*)(id, SEL, double))objc_msgSend)((id)objc_getClass("NSDate"), sel_registerName("dateWithTimeIntervalSinceNow:"), seconds);
+    static id mode;
+    if (!mode) mode = ((id (*)(id, SEL))objc_msgSend)(nsstring("kCFRunLoopDefaultMode"), sel_registerName("retain"));   // NSDefaultRunLoopMode
+    SEL next = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+    typedef id (*NextFn)(id, SEL, unsigned long long, id, id, BOOL);
+    id ev = ((NextFn)objc_msgSend)(app, next, ~0ULL, until, mode, NO);
+    if (!ev || MSG(unsigned long, ev, "type") != NS_LEFT_MOUSE_DOWN || !MSG(id, ev, "window")) return;
+    typedef struct { double x, y; } Point;   // NSPoint
+    Point p = MSG(Point, ev, "locationInWindow");   // window coordinates, origin at the bottom left
+    if (p.x >= 0 && p.x < content_w && p.y >= 0 && p.y < content_h) return;   // inside the app's own area
+    ev = ((NextFn)objc_msgSend)(app, next, 1ULL << NS_LEFT_MOUSE_DOWN, MSG(id, (id)objc_getClass("NSDate"), "distantPast"), mode, YES);
+    if (ev) ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("sendEvent:"), ev);
+}
+
+// AppKit resizes the window in a loop of its own, during which the toolkit's event polling doesn't
+// return; redraw from its resize notifications instead
+void plat_on_live_resize(void *native_window, void (*draw)(void)) {
+    id win = (id)native_window;
+    if (!win) return;
+    void (^block)(id) = ^(id note) {
+        if (MSG(BOOL, win, "inLiveResize")) draw();
+    };
+    id center = MSG(id, (id)objc_getClass("NSNotificationCenter"), "defaultCenter");
+    ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(center, sel_registerName("addObserverForName:object:queue:usingBlock:"),
+                                                     nsstring("NSWindowDidResizeNotification"), win, NULL, (id)block);
+}
+
+// Dock and app switcher icon (windows have no icons of their own on macOS)
+void plat_set_app_icon(Image img) {
+    int size = 0;
+    unsigned char *png = ExportImageToMemory(img, ".png", &size);
+    if (!png) return;
+    id data = ((id (*)(id, SEL, const void *, unsigned long))objc_msgSend)((id)objc_getClass("NSData"), sel_registerName("dataWithBytes:length:"), png, (unsigned long)size);
+    MemFree(png);
+    id image = MSG(id, (id)objc_getClass("NSImage"), "alloc");
+    image = ((id (*)(id, SEL, id))objc_msgSend)(image, sel_registerName("initWithData:"), data);
+    if (!image) return;
+    id app = MSG(id, (id)objc_getClass("NSApplication"), "sharedApplication");
+    ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
 }
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
@@ -84,6 +155,9 @@ void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, 
 }
 bool plat_gestures_install(void) { return false; }
 void plat_gestures_take(PlatGestures *out) { *out = (PlatGestures){ 0 }; }
+void plat_wait_events(double seconds, float content_w, float content_h) { WaitTime(seconds); }
+void plat_on_live_resize(void *native_window, void (*draw)(void)) {}
+void plat_set_app_icon(Image img) { SetWindowIcon(img); }
 #endif
 
 #ifdef _WIN32

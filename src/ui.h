@@ -88,5 +88,6 @@ void ui_rounded_lines(Rectangle r, float roundness, float thick, Color c);
 void ui_circle(Vector2 center, float radius, Color c);
 void ui_ring(Vector2 center, float radius, float thick, Color c);
 void ui_unload_shapes(void);
+Image ui_app_icon(int size);   // the sidebar logo as an app icon (size x size RGBA, free with UnloadImage)
 
 #endif

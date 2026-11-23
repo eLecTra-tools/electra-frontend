@@ -307,15 +307,35 @@ static bool shape_hit(const Shape *sh, float x, float y) {
     return false;
 }
 
-static Texture2D rasterize(const Shape *shapes, int n, int w, int h) {
-    enum { SS = 8 };
-    unsigned char *px = malloc((size_t)w * h * 4);
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
+// Fraction of each pixel covered by the union of the shapes, sampled ss x ss times per pixel
+static float *coverage(const Shape *shapes, int n, int w, int h, int ss) {
+    float *cov = calloc((size_t)w * h, sizeof(float));
+    // only pixels inside the shapes' bounds can be covered
+    float bx0 = (float)w, by0 = (float)h, bx1 = 0, by1 = 0;
+    for (int i = 0; i < n; i++) {
+        const float *v = shapes[i].v;
+        float x0, y0, x1, y1, m = 0;
+        switch (shapes[i].kind) {
+        case SH_ARC: x0 = v[0] - v[3]; x1 = v[0] + v[3]; y0 = v[1] - v[3]; y1 = v[1] + v[3]; break;
+        case SH_TRI:
+            x0 = fminf(v[0], fminf(v[2], v[4])); x1 = fmaxf(v[0], fmaxf(v[2], v[4]));
+            y0 = fminf(v[1], fminf(v[3], v[5])); y1 = fmaxf(v[1], fmaxf(v[3], v[5]));
+            break;
+        default:   // SEG and RBOX: a rectangle plus half the stroke
+            x0 = fminf(v[0], v[2]); x1 = fmaxf(v[0], v[2]); y0 = fminf(v[1], v[3]); y1 = fmaxf(v[1], v[3]);
+            m = shapes[i].kind == SH_SEG ? v[4] : v[5];
+            break;
+        }
+        bx0 = fminf(bx0, x0 - m); by0 = fminf(by0, y0 - m); bx1 = fmaxf(bx1, x1 + m); by1 = fmaxf(by1, y1 + m);
+    }
+    int px0 = (int)fmaxf(0, floorf(bx0)), py0 = (int)fmaxf(0, floorf(by0));
+    int px1 = (int)fminf((float)w, ceilf(bx1)), py1 = (int)fminf((float)h, ceilf(by1));
+    for (int y = py0; y < py1; y++) {
+        for (int x = px0; x < px1; x++) {
             int hits = 0;
-            for (int sy = 0; sy < SS; sy++) {
-                for (int sx = 0; sx < SS; sx++) {
-                    float fx = x + (sx + 0.5f) / SS, fy = y + (sy + 0.5f) / SS;
+            for (int sy = 0; sy < ss; sy++) {
+                for (int sx = 0; sx < ss; sx++) {
+                    float fx = x + (sx + 0.5f) / ss, fy = y + (sy + 0.5f) / ss;
                     for (int i = 0; i < n; i++) {
                         if (shape_hit(&shapes[i], fx, fy)) {
                             hits++;
@@ -324,11 +344,21 @@ static Texture2D rasterize(const Shape *shapes, int n, int w, int h) {
                     }
                 }
             }
-            unsigned char *p = px + ((size_t)y * w + x) * 4;
-            p[0] = p[1] = p[2] = 255;
-            p[3] = (unsigned char)((hits * 255 + SS * SS / 2) / (SS * SS));
+            cov[y * w + x] = (float)hits / (ss * ss);
         }
     }
+    return cov;
+}
+
+static Texture2D rasterize(const Shape *shapes, int n, int w, int h) {
+    float *cov = coverage(shapes, n, w, h, 8);
+    unsigned char *px = malloc((size_t)w * h * 4);
+    for (int i = 0; i < w * h; i++) {
+        unsigned char *p = px + (size_t)i * 4;
+        p[0] = p[1] = p[2] = 255;
+        p[3] = (unsigned char)(cov[i] * 255 + 0.5f);
+    }
+    free(cov);
     Image img = { .data = px, .width = w, .height = h, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
     Texture2D t = LoadTextureFromImage(img);
     SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
@@ -562,6 +592,81 @@ void ui_icon(int icon, Rectangle r, Color c) {
         t = cache_tex(icon, S, 0, rasterize(sh, n, S, S));
     }
     blit(*t, 0, 0, S, S, dev(r.x + r.width / 2) - S / 2, dev(r.y + r.height / 2) - S / 2, c);
+}
+
+// Paints color c with coverage cov over the image (non-premultiplied RGBA floats)
+static void paint(float *img, const float *cov, int npx, Color c, float alpha) {
+    for (int i = 0; i < npx; i++) {
+        float a = cov[i] * alpha, *p = img + i * 4;
+        float out = a + p[3] * (1 - a);
+        if (out <= 0) continue;
+        p[0] = (c.r / 255.0f * a + p[0] * p[3] * (1 - a)) / out;
+        p[1] = (c.g / 255.0f * a + p[1] * p[3] * (1 - a)) / out;
+        p[2] = (c.b / 255.0f * a + p[2] * p[3] * (1 - a)) / out;
+        p[3] = out;
+    }
+}
+
+// Separable box blur with running sums, three passes each way (close to a gaussian)
+static void blur(float *v, int w, int h, int r) {
+    int len = w > h ? w : h;
+    float *line = malloc(sizeof(float) * len), *out = malloc(sizeof(float) * len);
+    for (int pass = 0; pass < 6; pass++) {
+        bool horiz = pass % 2 == 0;
+        int nlines = horiz ? h : w, n = horiz ? w : h, step = horiz ? 1 : w;
+        for (int l = 0; l < nlines; l++) {
+            float *base = v + (horiz ? l * w : l);
+            for (int i = 0; i < n; i++) line[i] = base[i * step];
+            float sum = 0;
+            for (int i = 0; i <= r && i < n; i++) sum += line[i];
+            for (int i = 0; i < n; i++) {
+                out[i] = sum / (2 * r + 1);
+                if (i + r + 1 < n) sum += line[i + r + 1];
+                if (i - r >= 0) sum -= line[i - r];
+            }
+            for (int i = 0; i < n; i++) base[i * step] = out[i];
+        }
+    }
+    free(line);
+    free(out);
+}
+
+Image ui_app_icon(int size) {
+    // the sidebar logo, on the macOS icon grid (body 824/1024 of the canvas) with a soft shadow
+    float n = (float)size, body = n * 824 / 1024, x0 = (n - body) / 2, y0 = x0 * 0.9f;
+    float radius = 0.35f * body / 2;   // the logo's roundness
+    float *img = calloc((size_t)size * size * 4, sizeof(float));
+
+    Shape box = { SH_RBOX, { x0, y0 + n * 0.012f, x0 + body, y0 + body + n * 0.012f, radius, 0 } };
+    float *cov = coverage(&box, 1, size, size, 1);   // blurred anyway
+    blur(cov, size, size, (int)(n * 0.012f) + 1);
+    paint(img, cov, size * size, BLACK, 0.45f);
+    free(cov);
+
+    box.v[1] = y0;
+    box.v[3] = y0 + body;
+    cov = coverage(&box, 1, size, size, 3);
+    paint(img, cov, size * size, T.accent, 1);
+    free(cov);
+
+    // the waveform glyph, inset like in the sidebar (7 of 32 points on each side)
+    float g = body * 18 / 32;
+    Shape glyph[16];
+    int ng = icon_shapes(ICON_SPARK, g, 1, glyph);
+    for (int i = 0; i < ng; i++) {   // SEG: ax ay bx by -> move into place
+        glyph[i].v[0] += x0 + (body - g) / 2;
+        glyph[i].v[2] += x0 + (body - g) / 2;
+        glyph[i].v[1] += y0 + (body - g) / 2;
+        glyph[i].v[3] += y0 + (body - g) / 2;
+    }
+    cov = coverage(glyph, ng, size, size, 4);
+    paint(img, cov, size * size, WHITE, 1);
+    free(cov);
+
+    unsigned char *px = malloc((size_t)size * size * 4);
+    for (int i = 0; i < size * size * 4; i++) px[i] = (unsigned char)(fminf(1, fmaxf(0, img[i])) * 255 + 0.5f);
+    free(img);
+    return (Image){ .data = px, .width = size, .height = size, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
 }
 
 void ui_spinner(Vector2 center, float radius, Color c) {

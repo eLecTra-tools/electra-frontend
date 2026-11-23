@@ -68,7 +68,7 @@ $(eval $(call san_app,tsan))
 # ---------------------------------------------------------------- unit tests
 
 TEST_CFLAGS := -std=gnu11 -g -O1 -fno-omit-frame-pointer $(WARN) $(INCLUDES)
-CORE_SRC    := tests/test_core.c src/links.c src/runner.c src/script.c
+CORE_SRC    := tests/test_core.c src/links.c src/runner.c src/script.c src/resample.c
 VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings

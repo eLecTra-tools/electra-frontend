@@ -611,13 +611,18 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         } else if (wheel.x != 0 || wheel.y != 0) {
             float dy = -wheel.y;
             d->elastic = inp_scroll_precise();
-            d->animating = false;
             if (d->elastic) {
-                // past an end, resist more the further it goes (like NSScrollView)
+                // trackpad: follow the fingers 1:1; past an end, resist more the further it goes
+                // (like NSScrollView)
                 float over = d->scroll < 0 ? -d->scroll : d->scroll - max_scroll;
                 if (over > 0 && (d->scroll < 0) == (dy < 0)) dy *= 0.5f / (1 + over / 60);
+                d->animating = false;
+                d->scroll += dy;
+            } else if (dy != 0) {
+                // mouse wheel notches: glide to the new position, as macOS does for line scrolls
+                d->scroll_goal = clampf((d->animating ? d->scroll_goal : d->scroll) + dy, 0, max_scroll);
+                d->animating = true;
             }
-            d->scroll += dy;
             d->scroll_x -= wheel.x;
         }
     }

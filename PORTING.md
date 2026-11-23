@@ -16,7 +16,10 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | File dialogs | ✅ | ⚠️ zenity | ❌ |
 | Open externally / play at timestamp | ✅ | ❔ | ⚠️ no seek |
 | Trackpad scrolling, rubber band, pinch | ✅ | ⚠️ | ⚠️ |
+| Scroll events resampled to frames (no judder) | ✅ | ❌ | ❌ |
+| Prompt window move/resize, redraw while resizing | ✅ | ⚠️ | ❌ |
 | Title bar styling | ✅ | ❌ | ❌ |
+| App icon | ✅ Dock | ❔ window icon | ❔ window icon |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
 | Paths, config dir | ✅ | ❔ | ❌ |
@@ -68,8 +71,29 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Elsewhere: falls back to raylib's wheel × 40 pt per notch. No precise/trackpad detection, so no
   rubber band, and no pinch zoom (Ctrl + wheel still zooms). Linux trackpads (libinput/Wayland) send
   smooth deltas that GLFW reports in different units, so speed needs tuning there.
-- Frame pacing relies on vsync (`SetTargetFPS(0)` during gestures); this is fine on macOS. On Linux
+- Trackpad events are resampled to the frame clock (`src/resample.c`, portable) using `NSEvent.timestamp`
+  and `CLOCK_UPTIME_RAW` (`clock_gettime_nsec_np`, macOS only). Elsewhere wheel deltas are summed per
+  frame, which judders when events and frames run at different rates; a port needs event timestamps
+  (libinput/Wayland provide them; Windows `GetMessageTime`) in the same clock as the frame time.
+- Mouse-wheel notches glide (eased in `pdfview.c`) on every platform.
+- Frame pacing relies on vsync (no software limiter during gestures); this is fine on macOS. On Linux
   without a compositor and on some Windows drivers, vsync may not throttle.
+
+### Main loop and window operations — `src/platform.c` (`plat_wait_events`, `plat_on_live_resize`), `src/main.c`
+- Between idle frames macOS waits on AppKit events (`nextEventMatchingMask:untilDate:...dequeue:NO`)
+  instead of sleeping, and hands title-bar and window-edge clicks to AppKit at once, so moves and
+  resizes start without a frame of delay. Elsewhere it is a plain `WaitTime` sleep (up to 16 ms of
+  extra input latency at idle); GLFW's `glfwWaitEventsTimeout` would do, but raylib doesn't expose it.
+- macOS polls no events during a live resize; the app redraws from `NSWindowDidResizeNotification`
+  (rendering with `SwapScreenBuffer`, no polling). Windows blocks the same way during moves and
+  resizes (modal loop) and needs the equivalent (`WM_SIZING`/`WM_MOVING`, or GLFW's refresh callback
+  if raylib is built from source). X11/Wayland don't block.
+
+### App icon — `src/ui.c` (`ui_app_icon`), `src/platform.c` (`plat_set_app_icon`)
+- The icon is drawn at startup (the sidebar logo). macOS: `-[NSApplication setApplicationIconImage:]`
+  (Dock and app switcher; only while running, there is no `.app` bundle or `.icns` yet).
+  Elsewhere: raylib's `SetWindowIcon`, untested; Wayland ignores window icons and needs a `.desktop`
+  file. `electra-gui --export-icon icon.png` writes the 1024 px source for packaging.
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through

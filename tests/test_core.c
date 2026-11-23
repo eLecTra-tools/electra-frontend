@@ -2,8 +2,11 @@
 #include "../src/links.h"
 #include "../src/runner.h"
 #include "../src/script.h"
+#include "../src/resample.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -128,9 +131,84 @@ static void test_runner(const char *fake) {
     runner_free(&c);
 }
 
+// A trackpad flick: finger events at ~90 Hz with jittery spacing, then momentum events at 60 Hz
+// with decaying speed, each delivered 2 ms after it happened. Frames run at 120 Hz and take what
+// has arrived. Summing per frame judders; the resampler must move evenly and lose nothing.
+static void test_resample(void) {
+    enum { MAXE = 512, MAXF = 1024 };
+    static double et[MAXE], ed[MAXE], out[MAXF], naive[MAXF], ft[MAXF];
+    int ne = 0, nf = 0;
+    double t = 1.0, total = 0, v = 1500;
+    unsigned seed = 7;
+    while (t < 1.4) {
+        double dt = 1 / 90.0 + ((int)(rand_r(&seed) % 5) - 2) * 0.0008;
+        t += dt;
+        et[ne] = t;
+        ed[ne] = v * dt;
+        total += ed[ne++];
+    }
+    double t0 = t;
+    while (v > 20 && ne < MAXE) {
+        t += 1 / 60.0;
+        double v1 = 1500 * exp(-(t - t0) / 0.35);
+        et[ne] = t;
+        ed[ne] = (v + v1) / 2 / 60;
+        total += ed[ne++];
+        v = v1;
+    }
+    Resampler r = { 0 };
+    int k = 0;
+    for (double f = 1.0; f < t + 0.2 && nf < MAXF; f += 1 / 120.0, nf++) {
+        naive[nf] = 0;
+        while (k < ne && et[k] + 0.002 <= f) {
+            rs_add(&r, et[k], 0, ed[k]);
+            naive[nf] += ed[k++];
+        }
+        double dx;
+        rs_take(&r, f, &dx, &out[nf]);
+        ft[nf] = f;
+    }
+    double sum = 0;
+    for (int i = 0; i < nf; i++) sum += out[i];
+    CHECK(fabs(sum - total) < 0.01);   // nothing lost
+    CHECK(!rs_pending(&r));
+
+    // finger phase at constant speed: 1500 pt/s = 12.5 pt per frame
+    double dev_rs = 0, dev_naive = 0;
+    for (int i = 0; i < nf; i++) {
+        if (ft[i] < 1.1 || ft[i] > 1.38) continue;
+        dev_rs = fmax(dev_rs, fabs(out[i] - 12.5) / 12.5);
+        dev_naive = fmax(dev_naive, fabs(naive[i] - 12.5) / 12.5);
+    }
+    CHECK(dev_naive > 0.5);   // the problem is real...
+    CHECK(dev_rs < 0.05);     // ...and gone
+    // momentum: every frame moves, a little less than the one before
+    int stalls = 0, jumps = 0, naive_stalls = 0;
+    for (int i = 1; i < nf; i++) {
+        if (ft[i] < t0 + 0.05 || 1500 * exp(-(ft[i] - t0) / 0.35) < 100) continue;
+        if (out[i] <= 0) stalls++;
+        if (naive[i] <= 0) naive_stalls++;
+        if (out[i] > out[i - 1] * 1.02 || out[i] < out[i - 1] * 0.85) jumps++;
+    }
+    CHECK(naive_stalls > 10);
+    CHECK(stalls == 0 && jumps == 0);
+    if (stalls || jumps || dev_rs >= 0.05) printf("resample: dev %.3f (naive %.3f), %d stalls, %d jumps\n", dev_rs, dev_naive, stalls, jumps);
+
+    // a second flick much later starts from rest, without replaying old motion
+    rs_add(&r, t + 5, 0, 10);
+    double dx, dy, got = 0;
+    for (int i = 0; i < 10; i++) {
+        rs_take(&r, t + 5 + 0.002 + i / 120.0, &dx, &dy);
+        CHECK(dy >= 0 && dy <= 10);
+        got += dy;
+    }
+    CHECK(fabs(got - 10) < 1e-6);
+}
+
 int main(int argc, char **argv) {
     test_links();
     test_script();
+    test_resample();
     if (argc > 1) test_runner(argv[1]);
     printf(failures ? "%d check(s) failed\n" : "all checks passed\n", failures);
     return failures != 0;

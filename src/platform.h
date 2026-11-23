@@ -2,6 +2,7 @@
 #ifndef ELECTRA_PLATFORM_H
 #define ELECTRA_PLATFORM_H
 
+#include "raylib.h"
 #include <stdbool.h>
 
 enum { DLG_FOLDER, DLG_VIDEOS, DLG_PDF };
@@ -36,5 +37,15 @@ void plat_gestures_take(PlatGestures *out);
 // Blends the native title bar into the app: transparent, painted with the given sRGB color, dark
 // appearance. `native_window` is raylib's GetWindowHandle(). No-op outside macOS.
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b);
+
+// Sleeps until the next frame is due or an event arrives, whichever comes first. On macOS a click on
+// the title bar or a window edge is dispatched immediately so window moves and resizes start without
+// waiting for a frame. Content size in points (the app's own area of the window).
+void plat_wait_events(double seconds, float content_w, float content_h);
+// Calls draw() while the user drags a window edge (macOS blocks event polling meanwhile).
+// draw() must render and present a frame without polling events.
+void plat_on_live_resize(void *native_window, void (*draw)(void));
+// App icon: Dock and app switcher on macOS, the window icon elsewhere
+void plat_set_app_icon(Image img);
 
 #endif

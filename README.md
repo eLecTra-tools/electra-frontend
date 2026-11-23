@@ -11,6 +11,7 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
 brew install raylib mupdf ffmpeg
 make && ./electra-gui [file.pdf | video | folder]
 make install            # symlink into ~/.local/bin
+./electra-gui --export-icon icon.png   # the app icon at 1024 px, for packaging
 ```
 
 ## Scripting

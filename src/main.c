@@ -1209,8 +1209,73 @@ static void usage(void) {
            "  --send [cmd ...]    send one command (or stdin lines) to a running instance and print the reply\n"
            "  --view library|new  start in the given view\n"
            "  --screenshot <png>  save a screenshot after --frames frames (default 45) and quit\n"
+           "  --export-icon <png> write the app icon (1024 px) and quit\n"
            "  -h, --help          show this help; run with --script and the 'help' command for the command list\n",
            "/tmp/electra-gui-<uid>.sock");
+}
+
+static double last_motion = -10;   // last scroll or pinch: frames run at the display's rate for a while
+
+// Updates the app and draws one frame, leaving it to the caller to present it. `live`: called from
+// inside AppKit's live resize loop, where event polling and scripted commands must not run.
+static void app_frame(bool live) {
+    float dpi = GetWindowScaleDPI().x;
+    if (fabsf(dpi - A.dpi) > 0.01f) {   // moved to a screen with a different scale
+        ui_unload_fonts();
+        ui_load_fonts(dpi);
+        A.dpi = dpi;
+    }
+    A.frame_ms[A.frame_i++ % 120] = GetFrameTime() * 1000;
+    if (!live) {   // scripted commands run between regular frames only
+        control_poll();
+        cmd_frame_begin();
+    }
+    inp_begin_frame();
+
+    Vector2 sc = inp_scroll();
+    if (sc.x != 0 || sc.y != 0 || inp_magnify() != 0 || inp_scroll_active()) last_motion = GetTime();
+
+    runner_poll(&A.run);
+    if (A.was_running && !A.run.running) on_job_finished();
+    A.was_running = A.run.running;
+    handle_dialog_result();
+    handle_drops();
+    handle_shortcuts();
+    for (int i = 0; i < A.ntabs; i++) {
+        if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
+        else if (i != A.active) pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
+    }
+
+    // sidebar slide animation
+    float target = A.sidebar_open ? SIDEBAR_W : 0;
+    A.sidebar_w += (target - A.sidebar_w) * fminf(1.0f, GetFrameTime() * 16);
+    if (fabsf(target - A.sidebar_w) < 0.5f) A.sidebar_w = target;
+
+    float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+    bool statusbar = A.sidebar_open || A.run.running;   // minimal mode keeps it only while a job runs
+    float sh = statusbar ? STATUS_H : 0;
+    update_window_title();
+
+    BeginDrawing();
+    ClearBackground(T.bg);
+    ui_begin_frame();
+    hide_cursor = false;
+
+    A.main_rect = (Rectangle){ A.sidebar_w, 0, W - A.sidebar_w, H - sh };
+    if (A.view == VIEW_LIBRARY) draw_library_view(A.main_rect);
+    else draw_new_view(A.main_rect);
+    if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
+    if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
+    draw_toast();
+
+    ui_end_frame();
+    if (hide_cursor != IsCursorHidden()) hide_cursor ? HideCursor() : ShowCursor();
+}
+
+static void live_resize_frame(void) {
+    app_frame(true);
+    rlDrawRenderBatchActive();
+    SwapScreenBuffer();   // present without polling events: AppKit is in the middle of handling them
 }
 
 int main(int argc, char **argv) {
@@ -1237,6 +1302,12 @@ int main(int argc, char **argv) {
             }
         } else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) screenshot_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--export-icon") && i + 1 < argc) {   // for packaging (.icns, .desktop)
+            Image icon = ui_app_icon(1024);
+            bool ok = ExportImage(icon, argv[++i]);
+            UnloadImage(icon);
+            return ok ? 0 : 1;
+        }
         else if (!strcmp(argv[i], "--view") && i + 1 < argc) start_view = !strcmp(argv[++i], "new") ? VIEW_NEW : VIEW_LIBRARY;
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage();
@@ -1257,8 +1328,11 @@ int main(int argc, char **argv) {
     InitWindow(1320, 840, "eLecTra");
     SetWindowMinSize(980, 720);
     plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
+    Image icon = ui_app_icon(512);
+    plat_set_app_icon(icon);
+    UnloadImage(icon);
     SetExitKey(KEY_NULL);
-    SetTargetFPS(60);
+    SetTargetFPS(0);   // paced by vsync and plat_wait_events
     video_audio_init();
 
     A.dpi = GetWindowScaleDPI().x;
@@ -1279,74 +1353,28 @@ int main(int argc, char **argv) {
     }
     if (start_view >= 0) A.view = start_view;
 
+    plat_on_live_resize(GetWindowHandle(), live_resize_frame);
     int frame = 0;
     bool quit = false;
-    int cur_fps = 60;
-    double last_motion = -10;
     while (!quit && !WindowShouldClose()) {
-        float dpi = GetWindowScaleDPI().x;
-        if (fabsf(dpi - A.dpi) > 0.01f) {   // moved to a screen with a different scale
-            ui_unload_fonts();
-            ui_load_fonts(dpi);
-            A.dpi = dpi;
-        }
-        A.frame_ms[A.frame_i++ % 120] = GetFrameTime() * 1000;
-        control_poll();
-        cmd_frame_begin();
-        inp_begin_frame();
-
-        // While scrolling or zooming, let vsync alone pace frames at the display's rate (120 Hz on
-        // ProMotion); a software limiter on top makes frames miss vsync slots and judder. Otherwise
-        // 60 fps, which divides common refresh rates evenly.
-        Vector2 sc = inp_scroll();
-        if (sc.x != 0 || sc.y != 0 || inp_magnify() != 0 || inp_scroll_active()) last_motion = GetTime();
-        int fps = GetTime() - last_motion < 1.0 ? 0 : 60;
-        if (fps != cur_fps) SetTargetFPS(cur_fps = fps);
-
-        runner_poll(&A.run);
-        if (A.was_running && !A.run.running) on_job_finished();
-        A.was_running = A.run.running;
-        handle_dialog_result();
-        handle_drops();
-        handle_shortcuts();
-        for (int i = 0; i < A.ntabs; i++) {
-            if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
-            else if (i != A.active) pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
-        }
-
-        // sidebar slide animation
-        float target = A.sidebar_open ? SIDEBAR_W : 0;
-        A.sidebar_w += (target - A.sidebar_w) * fminf(1.0f, GetFrameTime() * 16);
-        if (fabsf(target - A.sidebar_w) < 0.5f) A.sidebar_w = target;
-
-        float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
-        bool statusbar = A.sidebar_open || A.run.running;   // minimal mode keeps it only while a job runs
-        float sh = statusbar ? STATUS_H : 0;
-        update_window_title();
-
-        BeginDrawing();
-        ClearBackground(T.bg);
-        ui_begin_frame();
-        hide_cursor = false;
-
-        A.main_rect = (Rectangle){ A.sidebar_w, 0, W - A.sidebar_w, H - sh };
-        if (A.view == VIEW_LIBRARY) draw_library_view(A.main_rect);
-        else draw_new_view(A.main_rect);
-        if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
-        if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
-        draw_toast();
-
-        ui_end_frame();
-        if (hide_cursor != IsCursorHidden()) hide_cursor ? HideCursor() : ShowCursor();
+        double start = GetTime();
+        app_frame(false);
         quit = cmd_frame_end();
         if (screenshot && ++frame == screenshot_frames) {
             rlDrawRenderBatchActive();   // the last draws are still batched; flush them into the framebuffer
-        Image img = LoadImageFromScreen();
+            Image img = LoadImageFromScreen();
             ExportImage(img, screenshot);
             UnloadImage(img);
             quit = true;
         }
         EndDrawing();
+        // While scrolling or zooming, vsync alone paces frames at the display's rate (120 Hz on
+        // ProMotion); a software limiter on top makes frames miss vsync slots and judder. Otherwise
+        // 60 fps, but waiting on events rather than sleeping, so input is handled as it arrives.
+        if (GetTime() - last_motion >= 1.0) {
+            double left = start + 1.0 / 60 - GetTime();
+            if (left > 0.0005) plat_wait_events(left, (float)GetScreenWidth(), (float)GetScreenHeight());
+        }
     }
 
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
