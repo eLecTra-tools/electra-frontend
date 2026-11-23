@@ -123,20 +123,40 @@ void courses_material_path(const CourseFile *m, char *out, int outlen);
 int courses_material_state(const CourseFile *m, double *progress);   // MAT_*
 void courses_material_get(const CourseFile *m, int then);            // a link opens in the browser
 void courses_download_all(void);                                    // every file not here yet
-void courses_download_slides(void);                                 // every PDF not here yet
 bool courses_has_pdfs(const char *dir);                             // in it or its subfolders
+
+// Where transcriptions read a course's slides: its folder, or (documents on demand, config.h) a
+// temporary folder whose .links.tsv makes the notes link to WeBeep. Fetching puts every PDF of
+// the open course there.
+void courses_slides_dir(const char *course, char *out, int outlen);
+void courses_fetch_slides(void);
+// A WeBeep file a note links to: fetched with the session into the temporary folder, then
+// handed over (THEN_OPEN, at `page`)
+void courses_open_document(const char *url, int page);
+
+// The temporary folder (streamed sound, on-demand files), emptied when the app quits
+void courses_temp_dir(char *out, int outlen);
+bool courses_is_temp(const char *path);
+void courses_forget_temp(const char *path);   // a temporary file (and its .url) once used
 int courses_downloads_active(void);
 
 // Transcribing a recording: Webex is asked whether the recording may be downloaded (the teacher can
-// turn that off); if so it is saved as <course folder>/Recordings/<date> <title>.mp4, the course's
-// PDFs are fetched too (they are the slides), and the file is handed over with THEN_TRANSCRIBE.
+// turn that off). If so, with recordings streamed (config.h) only its sound is read, into a
+// temporary WAV with a .url file naming the Webex page the notes link to; otherwise the video is
+// saved as <course folder>/Recordings/<date> <title>.mp4. The course's PDFs are fetched too (they
+// are the slides), and then the file is handed over with THEN_TRANSCRIBE.
 void courses_recording_path(const Recording *r, char *out, int outlen);
 int courses_recording_state(const Recording *r, double *progress);   // REC_*
 void courses_transcribe(const Recording *r);
 
-// A file arrived for THEN_OPEN / THEN_TRANSCRIBE, or a link to open (then == THEN_OPEN, path a
-// URL). `course` is the name of the course it belongs to.
-bool courses_take_file(char *path, int pathlen, int *then, char *course, int courselen);
+// A file arrived for THEN_OPEN / THEN_TRANSCRIBE, or a link to open (then == THEN_OPEN, path a URL)
+typedef struct {
+    char path[2048];
+    int then;
+    char course[256];        // the course it belongs to
+    int page;                // a PDF's page to show, -1 none
+} CourseFileReady;
+bool courses_take_file(CourseFileReady *out);
 
 // Playing positions of streams
 const char *courses_stream_of(const Recording *r);   // its playback path, if it was played before

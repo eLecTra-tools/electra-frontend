@@ -76,7 +76,7 @@ $(eval $(call san_app,tsan))
 # ---------------------------------------------------------------- unit tests
 
 TEST_CFLAGS := -std=gnu11 -g -O1 -fno-omit-frame-pointer $(WARN) $(INCLUDES)
-CORE_SRC    := tests/test_core.c src/links.c src/runner.c src/script.c src/resample.c
+CORE_SRC    := tests/test_core.c src/config.c src/links.c src/runner.c src/script.c src/resample.c
 VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings
@@ -124,7 +124,7 @@ $(FIXTURES): tests/make_fixtures.sh | build
 
 # The app runs inside build/fixtures with its own config dir, so your settings are untouched
 define gui_test
-	cd build/fixtures && rm -rf out config materials && $(SAN_ENV) XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
+	cd build/fixtures && rm -rf out config materials tmp && mkdir tmp && $(SAN_ENV) TMPDIR=$(CURDIR)/build/fixtures/tmp XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
 	    ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi ELECTRA_MATERIALS_DIR=$(CURDIR)/build/fixtures/materials \
 	    $(CURDIR)/$(1) --script $(CURDIR)/tests/gui_smoke.ectl
 	@echo "screenshots: build/fixtures/shot_*.png"

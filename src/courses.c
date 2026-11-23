@@ -1,5 +1,7 @@
 // courses.c - Politecnico di Milano courses and recordings (see courses.h)
 #include "courses.h"
+#include "audiox.h"
+#include "config.h"
 #include "platform.h"
 #include "video.h"
 #include "web.h"
@@ -8,12 +10,14 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <dirent.h>
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define WEBEEP_HOME "https://webeep.polimi.it/my/"
 #define WEBEEP_PAGE "webeep.polimi.it/my"
@@ -643,13 +647,14 @@ typedef struct {
     bool fetch;              // OP_PLAY: for a download (transcription), not to play
     char dest[2048];         // fetch: where the recording goes
     char course[256];        // fetch: the course it belongs to
+    bool audio;              // fetch: only the sound, into a temporary WAV (recordings streamed)
 } Op;
 
 // Recordings waiting for their turn to be fetched (one Webex request at a time)
 #define MAX_FETCHES 32
 static Op fetches[MAX_FETCHES];
 static int nfetches;
-static void queue_video(const Op *f, const char *url);
+static void queue_video(const Op *f, const char *url, const char *webex_page);
 
 static Op op, pending;
 static char message[512];
@@ -917,7 +922,7 @@ static void got_stream(char *text) {
             snprintf(m, sizeof(m), "Webex offers no file for \"%s\"", op.title);
             say("%s", m);
         } else {
-            queue_video(&op, src);
+            queue_video(&op, src, path);
         }
         return;
     }
@@ -1063,14 +1068,19 @@ typedef struct {
     double progress;
     int then;
     char course[256];
+    int page;                // THEN_OPEN of a PDF: the page to show, -1 none
+    bool audio;              // the sound of a stream into a WAV, not a download
+    AudioJob *job;
+    char link[1024];         // audio: the Webex page the notes link to (written next to the WAV)
 } Download;
 
 #define DONE_WAITING -3
+#define AUDIO_RUNNING -4
 
 static Download downloads[MAX_DOWNLOADS];
 static int ndownloads;
 static char ready_path[2048], ready_course[256];
-static int ready_then;
+static int ready_then, ready_page = -1;
 
 static void safe_name(const char *in, char *out, int outlen) {   // one path component
     snprintf(out, outlen, "%s", in);
@@ -1079,18 +1089,48 @@ static void safe_name(const char *in, char *out, int outlen) {   // one path com
     if (!out[0]) snprintf(out, outlen, "untitled");
 }
 
-void courses_course_dir(char *out, int outlen) {
+static void course_dir_of(const char *name, char *out, int outlen) {
     const char *env = getenv("ELECTRA_MATERIALS_DIR"), *home = getenv("HOME");
     char root[2048], course[256];
     if (env && env[0]) snprintf(root, sizeof(root), "%s", env);
     else snprintf(root, sizeof(root), "%s/Documents/eLecTra", home ? home : ".");
-    safe_name(CO.open >= 0 ? CO.courses[CO.open].name : "Course", course, sizeof(course));
+    safe_name(name && name[0] ? name : "Course", course, sizeof(course));
     snprintf(out, outlen, "%s/%s", root, course);
 }
 
-void courses_material_path(const CourseFile *m, char *out, int outlen) {
-    char dir[2048], folder[160], file[300];
-    courses_course_dir(dir, sizeof(dir));
+void courses_course_dir(char *out, int outlen) {
+    course_dir_of(CO.open >= 0 ? CO.courses[CO.open].name : NULL, out, outlen);
+}
+
+void courses_temp_dir(char *out, int outlen) {
+    const char *t = getenv("TMPDIR");
+    char root[2048];
+    snprintf(root, sizeof(root), "%s", t && t[0] ? t : "/tmp");
+    size_t n = strlen(root);
+    while (n > 1 && root[n - 1] == '/') root[--n] = '\0';
+    snprintf(out, outlen, "%s/eLecTra-%d", root, (int)getuid());
+}
+
+bool courses_is_temp(const char *path) {
+    char t[2048];
+    courses_temp_dir(t, sizeof(t));
+    size_t n = strlen(t);
+    return !strncmp(path, t, n) && path[n] == '/';
+}
+
+void courses_slides_dir(const char *course, char *out, int outlen) {
+    if (!CFG.stream_documents) {
+        course_dir_of(course, out, outlen);
+        return;
+    }
+    char t[2048], name[256];
+    courses_temp_dir(t, sizeof(t));
+    safe_name(course && course[0] ? course : "Course", name, sizeof(name));
+    snprintf(out, outlen, "%s/slides/%s", t, name);
+}
+
+static void material_path_in(const char *dir, const CourseFile *m, char *out, int outlen) {
+    char folder[160], file[300];
     safe_name(m->file[0] ? m->file : m->name, file, sizeof(file));
     if (m->folder[0]) {
         safe_name(m->folder, folder, sizeof(folder));
@@ -1098,6 +1138,12 @@ void courses_material_path(const CourseFile *m, char *out, int outlen) {
     } else {
         snprintf(out, outlen, "%s/%s", dir, file);
     }
+}
+
+void courses_material_path(const CourseFile *m, char *out, int outlen) {
+    char dir[2048];
+    courses_course_dir(dir, sizeof(dir));
+    material_path_in(dir, m, out, outlen);
 }
 
 static Download *find_download(const char *path) {
@@ -1118,33 +1164,45 @@ int courses_material_state(const CourseFile *m, double *progress) {
     return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? MAT_LOCAL : MAT_REMOTE;
 }
 
-static void queue_download(const CourseFile *m, int then) {
-    char path[2048];
-    courses_material_path(m, path, sizeof(path));
+static Download *queue_to(const char *path, const char *url, int then, const char *course) {
     Download *d = find_download(path);
     if (d) {
         if (then != THEN_NOTHING) d->then = then;
-        return;
+        return d;
     }
-    if (ndownloads == MAX_DOWNLOADS) return;
+    if (ndownloads == MAX_DOWNLOADS) return NULL;
     d = &downloads[ndownloads++];
     memset(d, 0, sizeof(*d));
     COPY(d->path, path);
-    COPY(d->url, m->url);
+    COPY(d->url, url);
+    COPY(d->course, course ? course : "");
     d->progress = -1;
     d->then = then;
-    if (CO.open >= 0) COPY(d->course, CO.courses[CO.open].name);
+    d->page = -1;
+    return d;
 }
 
-static void queue_video(const Op *f, const char *url) {
-    if (find_download(f->dest) || ndownloads == MAX_DOWNLOADS) return;
-    Download *d = &downloads[ndownloads++];
-    memset(d, 0, sizeof(*d));
-    COPY(d->path, f->dest);
-    COPY(d->url, url);
-    COPY(d->course, f->course);
-    d->progress = -1;
-    d->then = THEN_TRANSCRIBE;
+static void queue_download(const CourseFile *m, int then) {
+    char path[2048];
+    courses_material_path(m, path, sizeof(path));
+    queue_to(path, m->url, then, CO.open >= 0 ? CO.courses[CO.open].name : "");
+}
+
+// The temporary WAV of a streamed recording: <temp>/audio/<the file name its video would have>.wav
+static void audio_path(const Recording *r, char *out, int outlen) {
+    char video[2048], t[2048];
+    courses_recording_path(r, video, sizeof(video));
+    courses_temp_dir(t, sizeof(t));
+    const char *base = strrchr(video, '/');
+    base = base ? base + 1 : video;
+    snprintf(out, outlen, "%s/audio/%.*s.wav", t, (int)(strlen(base) - 4), base);
+}
+
+static void queue_video(const Op *f, const char *url, const char *webex_page) {
+    Download *d = queue_to(f->dest, url, THEN_TRANSCRIBE, f->course);
+    if (!d) return;
+    d->audio = f->audio;
+    COPY(d->link, webex_page);
 }
 
 void courses_material_get(const CourseFile *m, int then) {
@@ -1174,9 +1232,106 @@ static bool is_pdf_name(const char *name) {
     return n > 4 && !strcasecmp(name + n - 4, ".pdf");
 }
 
-void courses_download_slides(void) {
-    for (int i = 0; i < CO.nmaterials; i++)
-        if (is_pdf_name(CO.materials[i].file) && courses_material_state(&CO.materials[i], NULL) == MAT_REMOTE) queue_download(&CO.materials[i], THEN_NOTHING);
+static bool file_exists(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void mkdir_p(const char *path) {   // the folders of a file's path
+    char dir[2048];
+    COPY(dir, path);
+    for (char *p = dir + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        mkdir(dir, 0755);
+        *p = '/';
+    }
+}
+
+// A WeBeep file's address as notes link to it (forcedownload would save it instead of showing it)
+static void link_of(const char *url, char *out, int outlen) {
+    snprintf(out, outlen, "%s", url);
+    char *q = strstr(out, "?forcedownload=1");
+    if (q && !q[16]) *q = '\0';
+}
+
+void courses_fetch_slides(void) {
+    if (CO.open < 0) return;
+    const char *course = CO.courses[CO.open].name;
+    char root[2048];
+    courses_slides_dir(course, root, sizeof(root));
+    size_t cap = (size_t)CO.nmaterials * 1500 + 1, len = 0;
+    char *links = malloc(cap);
+    if (links) links[0] = '\0';
+    for (int i = 0; i < CO.nmaterials; i++) {
+        const CourseFile *m = &CO.materials[i];
+        if (!is_pdf_name(m->file)) continue;
+        char path[2048], url[LINK_LEN];
+        material_path_in(root, m, path, sizeof(path));
+        if (!file_exists(path)) queue_to(path, m->url, THEN_NOTHING, course);
+        link_of(m->url, url, sizeof(url));
+        if (links) len += snprintf(links + len, cap - len, "%s\t%s\n", path + strlen(root) + 1, url);
+    }
+    if (CFG.stream_documents && links) {   // the notes link to WeBeep, not to these temporary copies
+        char file[2100];
+        snprintf(file, sizeof(file), "%s/.links.tsv", root);
+        mkdir_p(file);
+        write_file(file, links);
+    }
+    free(links);
+}
+
+void courses_open_document(const char *url, int page) {
+    char t[2048], name[300], path[2400];
+    courses_temp_dir(t, sizeof(t));
+    const char *last = strrchr(url, '/');
+    char raw[300];
+    snprintf(raw, sizeof(raw), "%s", last ? last + 1 : "document.pdf");
+    raw[strcspn(raw, "?#")] = '\0';
+    char decoded[300];
+    int k = 0;
+    for (const char *p = raw; *p && k < (int)sizeof(decoded) - 1; p++) {
+        if (p[0] == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+            char hex[3] = { p[1], p[2], 0 };
+            decoded[k++] = (char)strtol(hex, NULL, 16);
+            p += 2;
+        } else {
+            decoded[k++] = *p;
+        }
+    }
+    decoded[k] = '\0';
+    safe_name(decoded, name, sizeof(name));
+    unsigned h = 5381;   // files of different courses may share a name
+    for (const char *p = url; *p && *p != '#'; p++) h = h * 33 + (unsigned char)*p;
+    snprintf(path, sizeof(path), "%s/documents/%08x %s", t, h, name);
+    if (file_exists(path)) {
+        if (ready_path[0]) return;
+        COPY(ready_path, path);
+        ready_then = THEN_OPEN;
+        ready_page = page;
+        ready_course[0] = '\0';
+        return;
+    }
+    Download *d = queue_to(path, url, THEN_OPEN, "");
+    if (d) d->page = page;
+}
+
+void courses_forget_temp(const char *path) {
+    if (!courses_is_temp(path)) return;
+    remove(path);
+    char side[2100];
+    snprintf(side, sizeof(side), "%s", path);
+    char *dot = strrchr(side, '.');
+    if (dot && !strchr(dot, '/')) {
+        strcpy(dot, ".url");
+        remove(side);
+    }
+}
+
+static int rm_entry(const char *p, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st; (void)flag; (void)ftw;
+    remove(p);
+    return 0;
 }
 
 bool courses_has_pdfs(const char *dir) {
@@ -1226,17 +1381,21 @@ static bool fetch_waiting(const char *key) {
     return false;
 }
 
+static void target_of(const Recording *r, bool audio, char *out, int outlen) {
+    if (audio) audio_path(r, out, outlen);
+    else courses_recording_path(r, out, outlen);
+}
+
 int courses_recording_state(const Recording *r, double *progress) {
     char path[2048];
-    courses_recording_path(r, path, sizeof(path));
+    target_of(r, CFG.stream_recordings, path, sizeof(path));
     Download *d = find_download(path);
     if (d) {
         if (progress) *progress = d->progress;
         return d->handle == DONE_WAITING ? REC_LOCAL : d->handle ? REC_DOWNLOADING : REC_QUEUED;
     }
     if (fetch_waiting(r->key)) return REC_PREPARING;
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) return REC_LOCAL;
+    if (file_exists(path)) return REC_LOCAL;
     StreamEntry *e = find_stream(r->key, NULL);
     return e && e->no_download ? REC_NO_DOWNLOAD : REC_REMOTE;
 }
@@ -1244,19 +1403,20 @@ int courses_recording_state(const Recording *r, double *progress) {
 void courses_transcribe(const Recording *r) {
     int st = courses_recording_state(r, NULL);
     if (st == REC_PREPARING || st == REC_QUEUED || st == REC_DOWNLOADING) return;
-    courses_download_slides();   // the slides of the lecture are among them
+    courses_fetch_slides();   // the slides of the lecture are among them
+    bool audio = CFG.stream_recordings;
     if (st == REC_LOCAL) {
-        if (ready_path[0]) return;
-        courses_recording_path(r, ready_path, sizeof(ready_path));
-        ready_then = THEN_TRANSCRIBE;
-        COPY(ready_course, CO.courses[CO.open].name);
+        char path[2048];
+        target_of(r, audio, path, sizeof(path));
+        Download *d = queue_to(path, "", THEN_TRANSCRIBE, CO.courses[CO.open].name);
+        if (d) d->handle = DONE_WAITING;   // handed over after the slides
         return;
     }
-    Op o = { .kind = OP_PLAY, .may_sign_in = true, .source = -1, .fetch = true };
+    Op o = { .kind = OP_PLAY, .may_sign_in = true, .source = -1, .fetch = true, .audio = audio };
     COPY(o.key, r->key);
     COPY(o.title, r->title);
     COPY(o.course, CO.courses[CO.open].name);
-    courses_recording_path(r, o.dest, sizeof(o.dest));
+    target_of(r, audio, o.dest, sizeof(o.dest));
     if (op.kind == OP_NONE) {
         op = o;
         op_step();
@@ -1284,16 +1444,24 @@ static bool copy_file(const char *from, const char *to) {
     return ok;
 }
 
+// A recording waits for its course's slides, so the transcription finds them all
+static bool slides_pending(const char *course) {
+    for (int i = 0; i < ndownloads; i++)
+        if (downloads[i].then == THEN_NOTHING && downloads[i].handle != DONE_WAITING && !strcmp(downloads[i].course, course)) return true;
+    return false;
+}
+
 static void poll_downloads(void) {
     int running = 0;
     for (int i = 0; i < ndownloads; i++) running += downloads[i].handle != 0 && downloads[i].handle != DONE_WAITING;
     for (int i = 0; i < ndownloads; i++) {
         Download *d = &downloads[i];
         if (d->handle == DONE_WAITING) {   // complete: handed over when the slot is free
-            if (ready_path[0]) continue;
+            if (ready_path[0] || (d->then == THEN_TRANSCRIBE && slides_pending(d->course))) continue;
             COPY(ready_path, d->path);
             COPY(ready_course, d->course);
             ready_then = d->then;
+            ready_page = d->page;
             memmove(d, d + 1, sizeof(*d) * (ndownloads - i - 1));
             ndownloads--;
             i--;
@@ -1301,13 +1469,36 @@ static void poll_downloads(void) {
         }
         if (!d->handle) {
             if (running >= PARALLEL) continue;
-            if (fake_dir) d->handle = -1;
-            else if (!(d->handle = web_download(d->url, d->path))) d->handle = -2;   // reported below
+            if (d->audio) {   // the sound of the stream (or, for the fixtures, of a local file)
+                mkdir_p(d->path);
+                d->job = audiox_start(d->url, d->path);
+                d->handle = d->job ? AUDIO_RUNNING : -2;
+            } else if (fake_dir) {
+                d->handle = -1;
+            } else if (!(d->handle = web_download(d->url, d->path))) {
+                d->handle = -2;   // reported below
+            }
             running++;
         }
         WebState st;
         char msg[256] = "";
-        if (d->handle == -1) {   // fixtures: fake://file/<name> is a file in the fixtures folder
+        if (d->handle == AUDIO_RUNNING) {
+            int r = audiox_poll(d->job, &d->progress, msg, sizeof(msg));
+            st = r == 0 ? WEB_BUSY : r > 0 ? WEB_DONE : WEB_FAILED;
+            if (st != WEB_BUSY) {
+                audiox_free(d->job);
+                d->job = NULL;
+            }
+            if (st == WEB_DONE) {   // electra links the notes to the recording on Webex
+                char side[2100];
+                COPY(side, d->path);
+                char *dot = strrchr(side, '.');
+                if (dot) strcpy(dot, ".url");
+                char line[1100];
+                snprintf(line, sizeof(line), "%s\n", d->link);
+                write_file(side, line);
+            }
+        } else if (d->handle == -1) {   // fixtures: fake://file/<name> is a file in the fixtures folder
             const char *last = strrchr(d->url, '/');
             char from[2100];
             snprintf(from, sizeof(from), "%s/%s", fake_dir, last ? last + 1 : d->url);
@@ -1328,7 +1519,7 @@ static void poll_downloads(void) {
         } else if (st != WEB_DONE) {
             const char *base = strrchr(d->path, '/');
             char m[512];
-            snprintf(m, sizeof(m), "Cannot download %s: %s", base ? base + 1 : d->path, msg);
+            snprintf(m, sizeof(m), d->audio ? "Cannot read the sound of %s: %s" : "Cannot download %s: %s", base ? base + 1 : d->path, msg);
             say("%s", m);
         }
         memmove(d, d + 1, sizeof(*d) * (ndownloads - i - 1));
@@ -1337,12 +1528,14 @@ static void poll_downloads(void) {
     }
 }
 
-bool courses_take_file(char *path, int pathlen, int *then, char *course, int courselen) {
+bool courses_take_file(CourseFileReady *out) {
     if (!ready_path[0]) return false;
-    snprintf(path, pathlen, "%s", ready_path);
-    snprintf(course, courselen, "%s", ready_course);
-    *then = ready_then;
+    COPY(out->path, ready_path);
+    COPY(out->course, ready_course);
+    out->then = ready_then;
+    out->page = ready_page;
     ready_path[0] = '\0';
+    ready_page = -1;
     return true;
 }
 
@@ -1398,8 +1591,15 @@ void courses_poll(void) {
 
 void courses_shutdown(void) {
     if (!fake_dir && CO.supported) web_save_sessions();
-    for (int i = 0; i < ndownloads; i++) if (downloads[i].handle > 0) web_download_cancel(downloads[i].handle);
+    for (int i = 0; i < ndownloads; i++) {
+        if (downloads[i].handle > 0) web_download_cancel(downloads[i].handle);
+        audiox_free(downloads[i].job);
+    }
     ndownloads = nfetches = 0;
+    // streamed sound, on-demand slides and documents: nothing of it outlives the app
+    char t[2048];
+    courses_temp_dir(t, sizeof(t));
+    nftw(t, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
     task_cancel();
     opener_abandon();
 }

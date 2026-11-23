@@ -14,7 +14,7 @@
 #define MAX_HIST 64
 #define SIDEBAR_W 248.0f
 
-enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES };
+enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES, VIEW_SETTINGS };
 enum { TAB_PDF, TAB_VIDEO };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
@@ -89,6 +89,9 @@ void app_set_sidebar(bool open);
 
 // courses_view.c
 void draw_courses_view(Rectangle r);
+void draw_settings_view(Rectangle r);
+void app_config_path(char *out, int outlen);   // the settings file shared with electra
+void app_config_changed(void);                 // after CFG was saved
 void courses_view_entered(void);   // the view was switched to
 
 // commands.c: scripting entry points, called from the main loop

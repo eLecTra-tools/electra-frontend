@@ -17,14 +17,23 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   into `~/Documents/eLecTra/<course>/` (`ELECTRA_MATERIALS_DIR` to change it) and opens (PDFs in a
   tab); "Download all" fetches the rest, and "Use as slides" makes the course folder the slides
   folder of a new transcription. The **transcribe** button of a recording asks Webex whether the
-  teacher allows downloading it (if not, it says so and stays greyed out), saves it as
-  `<course folder>/Recordings/<date> <title>.mp4`, fetches the course's PDFs, and adds it to the
-  New transcription form with the course name and the course folder as slides; once the notes exist
-  the button opens them. The sign-in stays in eLecTra's own browser data until you sign out,
+  teacher allows downloading it (if not, it says so and stays greyed out), gets the recording as
+  **Settings** says, fetches the course's PDFs the same way, and adds it to the New transcription
+  form with the course name and the slides folder; once the notes exist the button opens them. The sign-in stays in eLecTra's own browser data until you sign out,
   including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
   `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
   (`polimi/`). `ELECTRA_DEBUG_WEB=1` traces the hidden
   browser on stderr.
+- **Settings** (`Cmd+,`): saved at once to `~/.config/eLecTra/config`, the file `electra` reads too.
+  - *Course recordings*: **stream** (default) reads only the sound from Webex into a temporary WAV
+    (deleted once its notes are written, or when eLecTra quits), and the notes' video badges open
+    the recording on Webex at that moment; **download** saves the video as
+    `<course folder>/Recordings/<date> <title>.mp4` and the notes link to the file.
+  - *Course documents*: **download** (default) saves the PDFs in the course folder, which is the
+    slides folder; **on demand** fetches them into a temporary folder for each transcription and
+    the notes' slide badges link to WeBeep (eLecTra opens them with your sign-in, at the page).
+  - *Notes writer*: the LLM command-line tool `electra` uses (Claude Code, Gemini CLI, agy, or any
+    command, with the prompt on its input or as the last argument), as `electra --configure` sets.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh
@@ -56,7 +65,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |
-| `view library\|new\|courses` | switch views (`Cmd+1` `Cmd+2` `Cmd+3`); `courses.*` keys describe the Courses view |
+| `view library\|new\|courses\|settings` | switch views (`Cmd+1` `Cmd+2` `Cmd+3` `Cmd+,`); `courses.*` keys describe the Courses view, `config.*` (`recordings`, `documents`, `llm`, `llm_command`, `llm_mode`) the settings, `form.video` the last video added |
 | `screenshot <png>` | what is on screen |
 | `expect <key> <op> <value>` | assertion (`== != < <= > >= ~`) |
 

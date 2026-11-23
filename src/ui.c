@@ -592,6 +592,14 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
     case ICON_CHEVRON:
         L(0.38f, 0.22f, 0.66f, 0.5f); L(0.66f, 0.5f, 0.38f, 0.78f);
         break;
+    case ICON_GEAR:   // a ring with six teeth around a hub (9 shapes; the buffers hold 16)
+        ARC(0.5f, 0.5f, 0.27f, 0, 360);
+        ARC(0.5f, 0.5f, 0.1f, 0, 360);
+        for (int k = 0; k < 6; k++) {
+            float a = k * 3.14159265f / 3, ca = cosf(a), sa = sinf(a);
+            L(0.5f + 0.28f * ca, 0.5f + 0.28f * sa, 0.5f + 0.42f * ca, 0.5f + 0.42f * sa);
+        }
+        break;
     default:
         break;
     }

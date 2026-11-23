@@ -1,4 +1,5 @@
 // test_core.c - Headless checks for link parsing and electra progress tracking
+#include "../src/config.h"
 #include "../src/links.h"
 #include "../src/runner.h"
 #include "../src/script.h"
@@ -46,6 +47,45 @@ static void test_links(void) {
     CHECK(t.kind == LK_PDF && !strcmp(t.path, "/s/deck.pdf") && t.page == 3);
 
     CHECK(parse_time("90") == 90 && parse_time("01:30") == 90);
+
+    // a recording on Webex (notes of a streamed recording), at a time
+    parse_link("https://politecnicomilano.webex.com/recordingservice/sites/politecnicomilano/recording/0123abcd/playback#t=12:34", doc, &t);
+    CHECK(t.kind == LK_VIDEO && t.seconds == 754 &&
+          !strcmp(t.path, "https://politecnicomilano.webex.com/recordingservice/sites/politecnicomilano/recording/0123abcd/playback"));
+    // a course document on WeBeep (documents on demand), at a page; its address stays encoded
+    parse_link("https://webeep.polimi.it/pluginfile.php/9/mod_folder/content/0/01%20-%20Intro.pdf#page=12", doc, &t);
+    CHECK(t.kind == LK_PDF && t.page == 11 && !strcmp(t.path, "https://webeep.polimi.it/pluginfile.php/9/mod_folder/content/0/01%20-%20Intro.pdf"));
+    parse_link("https://webex.com.evil.example/recording/x.pdf", doc, &t);   // not Webex
+    CHECK(t.kind == LK_PDF);
+}
+
+static void test_config(void) {
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/electra-test-config-%d", (int)getpid());
+    FILE *f = fopen(path, "w");
+    fputs("# made by llm_config.py\nLLM_CLI=gemini\nLLM_COMMAND=gemini -p\nLLM_PROMPT_MODE=arg\nOTHER=kept\n", f);
+    fclose(f);
+    Config c;
+    CHECK(config_load(&c, path));
+    CHECK(!strcmp(c.llm_cli, "gemini") && !strcmp(c.llm_mode, "arg") && c.stream_recordings && !c.stream_documents);
+    config_use_preset(&c, "claude");
+    c.stream_recordings = false;
+    c.stream_documents = true;
+    char err[256];
+    CHECK(config_save(&c, path, err, sizeof(err)));
+    Config d;
+    CHECK(config_load(&d, path));
+    CHECK(!strcmp(d.llm_cli, "claude") && !strcmp(d.llm_command, "claude -p --tools \"\"") && !strcmp(d.llm_mode, "stdin"));
+    CHECK(!d.stream_recordings && d.stream_documents);
+    f = fopen(path, "r");
+    char text[1024] = "";
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    text[n] = '\0';
+    fclose(f);
+    CHECK(strstr(text, "# made by llm_config.py\n") && strstr(text, "OTHER=kept\n"));   // the rest is left alone
+    CHECK(strstr(text, "LLM_CLI=claude\n") && !strstr(text, "gemini"));
+    remove(path);
+    CHECK(!config_load(&d, path) && d.stream_recordings && !d.stream_documents && !d.llm_cli[0]);   // defaults
 }
 
 static void test_script(void) {
@@ -233,6 +273,7 @@ static void test_resample(void) {
 
 int main(int argc, char **argv) {
     test_links();
+    test_config();
     test_script();
     test_resample();
     test_frame_clock();

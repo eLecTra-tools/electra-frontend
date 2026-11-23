@@ -201,15 +201,49 @@ click Recordings
 click "icon:Transcribe: Exe 6: Convolutional Neural Networks"
 wait-until toast ~ "turned off downloads" 10
 expect form.videos == 0
-# this one may: it is saved in the course folder and joins the form, the course's PDFs as slides
+# this one may. Streamed (the default): only its sound, into a temporary WAV, joins the form with
+# the course folder (its PDFs) as slides
+expect config.recordings == stream
 click "icon:Transcribe: Lecture 9: Transfer Learning"
-wait-until form.videos == 1 10
-expect toast ~ "Ready to transcribe: 2026-11-19 Lecture 9 - Transfer Learning"
+wait-until form.videos == 1 15
+expect toast ~ "Ready to transcribe: 2026-11-19 Lecture 9 - Transfer Learning.wav"
+expect form.video ~ "/audio/2026-11-19 Lecture 9 - Transfer Learning.wav"
 expect form.slides ~ "materials/Artificial Neural Networks and Deep Learning"
 wait-for "button:Go to transcription (1)" 2
 screenshot shot_course_transcribe.png
 click "button:Go to transcription (1)"
 expect view == new
+# the settings: recordings downloaded, documents on demand
+view settings
+expect config.documents == download
+screenshot shot_settings.png
+click "Recordings: Download"
+click "Documents: On demand"
+expect config.recordings == download
+expect config.documents == stream
+view courses
+click "icon:Transcribe: Lecture 9: Transfer Learning"
+wait-until form.videos == 2 15
+expect form.video ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
+expect form.slides ~ "/slides/Artificial Neural Networks and Deep Learning"
+# back to the defaults; the LLM tool
+view settings
+click "Recordings: Stream"
+click "Documents: Download"
+scroll -20 900 500
+frames 5
+click "LLM: Gemini CLI"
+expect config.llm == gemini
+expect config.llm_mode == arg
+click "LLM: Custom command"
+expect config.llm == custom
+expect config.llm_command == "gemini -p"
+scroll -20 900 500
+frames 5
+click "Prompt: stdin"
+expect config.llm_mode == stdin
+screenshot shot_settings_custom.png
+expect llm == custom
 view courses
 # a recording streams into a tab
 click "Lecture 9: Transfer Learning"

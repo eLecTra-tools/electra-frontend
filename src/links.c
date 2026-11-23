@@ -75,8 +75,35 @@ void parse_link(const char *uri, const char *doc_path, LinkTarget *t) {
     t->page = -1;
     percent_decode(uri, u, sizeof(u));
     if (strncmp(u, "file://", 7) != 0 && strstr(u, "://")) {
-        t->kind = LK_WEB;
+        // web addresses stay encoded; the fragment says where to go
         snprintf(t->path, sizeof(t->path), "%s", uri);
+        char *hash = strchr(t->path, '#');
+        const char *frag = "";
+        char fbuf[64] = "";
+        if (hash) {
+            snprintf(fbuf, sizeof(fbuf), "%s", hash + 1);
+            frag = fbuf;
+        }
+        char bare[LINK_PATH_LEN];   // without query and fragment
+        snprintf(bare, sizeof(bare), "%s", t->path);
+        bare[strcspn(bare, "?#")] = '\0';
+        const char *host = strstr(bare, "://") + 3;
+        int hl = (int)strcspn(host, "/");
+        bool webex = hl > 10 && !strncmp(host + hl - 10, ".webex.com", 10) && strstr(host + hl, "/recording");
+        if (webex) {   // a lecture recording on Webex: electra's notes add #t=MM:SS
+            if (hash) *hash = '\0';
+            t->kind = LK_VIDEO;
+            if (!strncmp(frag, "t=", 2)) t->seconds = parse_time(frag + 2);
+        } else if (ends_with_ci(bare, ".pdf")) {   // a course document on the web (WeBeep)
+            if (hash) *hash = '\0';
+            t->kind = LK_PDF;
+            if (!strncmp(frag, "nameddest=", 10)) frag += 10;
+            if (!strncmp(frag, "page=", 5)) t->page = atoi(frag + 5) - 1;
+            else if (!strncmp(frag, "page%3D", 7)) t->page = atoi(frag + 7) - 1;
+        } else {
+            t->kind = LK_WEB;
+            snprintf(t->path, sizeof(t->path), "%s", uri);
+        }
         return;
     }
     strip_file_scheme(u);

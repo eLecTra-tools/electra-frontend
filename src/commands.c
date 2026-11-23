@@ -4,6 +4,7 @@
 // Each reply is a single JSON line: {"ok":true,"cmd":"...",...} or {"ok":false,...,"error":"..."}.
 // Commands that need time (clicks, waits, screenshots) keep running across frames.
 #include "app.h"
+#include "config.h"
 #include "courses.h"
 #include "control.h"
 #include "input.h"
@@ -81,7 +82,9 @@ static bool timed_out(double seconds) { return GetTime() - P.t0 > seconds; }
 
 /* ================================================================ state */
 
-static const char *view_name(void) { return A.view == VIEW_NEW ? "new" : A.view == VIEW_COURSES ? "courses" : "library"; }
+static const char *view_name(void) {
+    return A.view == VIEW_NEW ? "new" : A.view == VIEW_COURSES ? "courses" : A.view == VIEW_SETTINGS ? "settings" : "library";
+}
 
 static void courses_json(SB *sb) {
     sb_printf(sb, "{\"supported\":%s,\"signed_in\":%s,\"need_sign_in\":%s,\"loading\":%s,\"error\":", CO.supported ? "true" : "false",
@@ -240,6 +243,13 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "form.slides")) return OUT("%s", A.slides);
     if (!strcmp(key, "form.output")) return OUT("%s", A.output);
     if (!strcmp(key, "form.videos")) return OUT("%d", A.nvideos);
+    if (!strcmp(key, "form.video")) return OUT("%s", A.nvideos ? A.videos[A.nvideos - 1] : "");   // the last added
+    if (!strcmp(key, "llm")) return OUT("%s", A.llm);   // as the status bar shows it
+    if (!strcmp(key, "config.recordings")) return OUT("%s", CFG.stream_recordings ? "stream" : "download");
+    if (!strcmp(key, "config.documents")) return OUT("%s", CFG.stream_documents ? "stream" : "download");
+    if (!strcmp(key, "config.llm")) return OUT("%s", CFG.llm_cli);
+    if (!strcmp(key, "config.llm_command")) return OUT("%s", CFG.llm_command);
+    if (!strcmp(key, "config.llm_mode")) return OUT("%s", CFG.llm_mode);
     if (!strcmp(key, "form.error")) return OUT("%s", A.form_error);
     if (!strcmp(key, "job.state")) return OUT("%s", job_state());
     if (!strcmp(key, "job.exit")) return OUT("%d", r->exit_code);
@@ -545,6 +555,7 @@ static int c_view(SB *out) {
     if (!strcmp(arg(1), "library")) A.view = VIEW_LIBRARY;
     else if (!strcmp(arg(1), "new")) A.view = VIEW_NEW;
     else if (!strcmp(arg(1), "courses")) A.view = VIEW_COURSES;
+    else if (!strcmp(arg(1), "settings")) A.view = VIEW_SETTINGS;
     else return fail(out, "usage: view library|new|courses");
     return C_OK;
 }
@@ -990,7 +1001,7 @@ static const struct {
     { "pinch", c_pinch, "pinch <amount> [x y]       trackpad pinch at the pointer (or x y): 0.1 zooms in 10%" },
     { "key", c_key, "key <name> [cmd] [shift] [alt]" },
     { "type", c_type, "type <text>                into the focused field (one character: as a shortcut)" },
-    { "view", c_view, "view library|new" },
+    { "view", c_view, "view library|new|courses|settings" },
     { "sidebar", c_sidebar, "sidebar show|hide|toggle" },
     { "window", c_window, "window <width> <height>" },
     { "library", c_library, "library <folder>" },

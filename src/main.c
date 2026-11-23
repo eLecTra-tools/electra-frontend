@@ -3,6 +3,7 @@
 #include "rlgl.h"
 
 #include "app.h"
+#include "config.h"
 #include "control.h"
 #include "courses.h"
 #include "input.h"
@@ -160,19 +161,18 @@ static void load_settings(void) {
     }
     A.sidebar_w = A.sidebar_open ? SIDEBAR_W : 0;
 
-    // Show which LLM CLI electra is configured with
-    snprintf(A.llm, sizeof(A.llm), "not configured");
+    // the settings shared with electra (LLM, how course recordings and documents are read)
     config_file(path, sizeof(path), "config");
-    f = fopen(path, "r");
-    if (f) {
-        while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "LLM_CLI=", 8) == 0) {
-                line[strcspn(line, "\r\n")] = '\0';
-                snprintf(A.llm, sizeof(A.llm), "%s", line + 8);
-            }
-        }
-        fclose(f);
-    }
+    config_load(&CFG, path);
+    app_config_changed();
+    // on-demand slides live in a temporary folder that is gone after a restart
+    if (A.slides[0] && courses_is_temp(A.slides) && !DirectoryExists(A.slides)) A.slides[0] = '\0';
+}
+
+void app_config_path(char *out, int outlen) { config_file(out, outlen, "config"); }
+
+void app_config_changed(void) {
+    snprintf(A.llm, sizeof(A.llm), "%s", CFG.llm_cli[0] ? CFG.llm_cli : "not configured");
 }
 
 /* ================================================================ library */
@@ -386,11 +386,15 @@ void app_follow_link(const char *uri, const char *doc_path) {
     parse_link(uri, doc_path, &t);
     switch (t.kind) {
     case LK_VIDEO:
-        if (access(t.path, R_OK) != 0) toast(true, "Recording not found: %s", base_name(t.path));
+        if (courses_is_stream(t.path)) app_open(t.path, -1, t.seconds, true);   // a recording on Webex
+        else if (access(t.path, R_OK) != 0) toast(true, "Recording not found: %s", base_name(t.path));
         else app_open(t.path, -1, t.seconds, true);
         break;
     case LK_PDF:
-        if (access(t.path, R_OK) != 0) toast(true, "Slides not found: %s", base_name(t.path));
+        if (!strncmp(t.path, "http", 4)) {   // a course document on WeBeep: fetched with the sign-in
+            courses_open_document(t.path, t.page);
+            toast(false, "Opening %s from WeBeep", base_name(t.path));
+        } else if (access(t.path, R_OK) != 0) toast(true, "Slides not found: %s", base_name(t.path));
         else app_open(t.path, t.page, -1, true);
         break;
     default:
@@ -480,6 +484,18 @@ bool app_start_job(void) {
 }
 
 static void on_job_finished(void) {
+    // the sound read from a stream is not kept once its notes are written
+    for (int i = 0; i < A.run.nvideos; i++) {
+        const RunVideo *rv = &A.run.videos[i];
+        if (rv->status != RV_DONE || !courses_is_temp(rv->video)) continue;
+        courses_forget_temp(rv->video);
+        for (int k = 0; k < A.nvideos; k++) {
+            if (strcmp(A.videos[k], rv->video) != 0) continue;
+            memmove(A.videos[k], A.videos[k + 1], (size_t)(A.nvideos - k - 1) * PATH_LEN);
+            A.nvideos--;
+            break;
+        }
+    }
     int failed = runner_count(&A.run, RV_FAILED);
     if (A.run.cancelled) toast(false, "Transcription cancelled", NULL);
     else if (A.run.exit_code == 0 && failed == 0) toast(false, "Transcription finished", NULL);
@@ -704,6 +720,7 @@ static void handle_shortcuts(void) {
     if (inp_key_pressed(KEY_ONE)) A.view = VIEW_LIBRARY;
     if (inp_key_pressed(KEY_TWO)) A.view = VIEW_NEW;
     if (inp_key_pressed(KEY_THREE)) A.view = VIEW_COURSES;
+    if (inp_key_pressed(KEY_COMMA)) A.view = VIEW_SETTINGS;
     if (inp_key_pressed(KEY_O)) plat_dialog_open(DLG_PDF, "Open a PDF", TAG_PDF);
     if (A.view != VIEW_LIBRARY) return;
     if (inp_key_pressed(KEY_W) && A.ntabs) app_close_tab(A.active);
@@ -744,6 +761,8 @@ static void draw_sidebar(Rectangle r) {
     Rectangle cr = { r.x + 10, y, r.width - 20, 34 };
     nav_item(cr, "Courses", ICON_COURSES, VIEW_COURSES);
     if (CO.loading || CO.course_loading || CO.opening[0]) ui_spinner((Vector2){ cr.x + cr.width - 18, cr.y + cr.height / 2 }, 7, T.accent);
+    y += 38;
+    nav_item((Rectangle){ r.x + 10, y, r.width - 20, 34 }, "Settings", ICON_GEAR, VIEW_SETTINGS);
     y += 50;
 
     DrawRectangleRec((Rectangle){ r.x + 18, y, r.width - 36, 1 }, T.border);
@@ -1480,8 +1499,9 @@ static void usage(void) {
 static double last_motion = -10;   // last scroll or pinch: frames run at the display's rate for a while
 
 // Course recordings: requests, streams that finished opening, broken links, playing positions
-// A recording downloaded from a course joins the New transcription form, with the course's name
-// and its folder (the teachers' PDFs, which the slide matcher searches) as the slides folder
+// A recording from a course (its video, or the sound of its stream) joins the New transcription
+// form, with the course's name and its slides folder (the teachers' PDFs, which the slide matcher
+// searches): the course folder, or the temporary one when documents are fetched on demand
 static void add_course_recording(const char *file, const char *course) {
     char dir[PATH_LEN];
     snprintf(dir, sizeof(dir), "%s", file);
@@ -1494,7 +1514,9 @@ static void add_course_recording(const char *file, const char *course) {
         A.slides[0] = '\0';
         snprintf(A.course, sizeof(A.course), "%s", course);
     }
-    if (courses_has_pdfs(dir)) snprintf(A.slides, sizeof(A.slides), "%s", dir);
+    char slides[PATH_LEN];
+    courses_slides_dir(course, slides, sizeof(slides));
+    if (courses_has_pdfs(slides)) snprintf(A.slides, sizeof(A.slides), "%s", slides);
     if (!A.output[0]) snprintf(A.output, sizeof(A.output), "%s/Notes", dir);
     app_add_video(file);
     app_save_settings();
@@ -1507,16 +1529,14 @@ static void poll_courses(void) {
     while (courses_take_stream(&s)) add_stream(&s);
     char msg[512];
     if (courses_take_message(msg, sizeof(msg))) toast(true, "%s", msg);
-    char file[PATH_LEN];
-    int then;
-    char course[256];
-    if (courses_take_file(file, sizeof(file), &then, course, sizeof(course))) {   // a course's file, or a link
-        if (then == THEN_TRANSCRIBE) {
-            add_course_recording(file, course);
-        } else if (strncmp(file, "http", 4) != 0 && ends_with_ci(file, ".pdf")) {
-            app_open(file, -1, -1, true);
+    CourseFileReady f;
+    if (courses_take_file(&f)) {   // a course's file, or a link
+        if (f.then == THEN_TRANSCRIBE) {
+            add_course_recording(f.path, f.course);
+        } else if (strncmp(f.path, "http", 4) != 0 && ends_with_ci(f.path, ".pdf")) {
+            app_open(f.path, f.page, -1, true);
         } else {
-            plat_open(file);
+            plat_open(f.path);
         }
     }
 
@@ -1591,6 +1611,7 @@ static void app_frame(bool live) {
     last_view = A.view;
     if (A.view == VIEW_LIBRARY) draw_library_view(A.main_rect);
     else if (A.view == VIEW_COURSES) draw_courses_view(A.main_rect);
+    else if (A.view == VIEW_SETTINGS) draw_settings_view(A.main_rect);
     else draw_new_view(A.main_rect);
     if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
     if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
@@ -1638,7 +1659,8 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--view") && i + 1 < argc) {
             i++;
-            start_view = !strcmp(argv[i], "new") ? VIEW_NEW : !strcmp(argv[i], "courses") ? VIEW_COURSES : VIEW_LIBRARY;
+            start_view = !strcmp(argv[i], "new") ? VIEW_NEW : !strcmp(argv[i], "courses") ? VIEW_COURSES
+                       : !strcmp(argv[i], "settings") ? VIEW_SETTINGS : VIEW_LIBRARY;
         }
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage();

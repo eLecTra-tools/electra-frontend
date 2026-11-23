@@ -136,6 +136,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Config dir: `$XDG_CONFIG_HOME/eLecTra` or `~/.config/eLecTra` (shared with electra's own config).
   Windows would use `%APPDATA%\eLecTra`.
 - `strcasecmp`/`strcasestr` (POSIX/BSD; not in MSVC).
+- Settings view (`src/settings_view.c`): whether an LLM tool is installed is checked with `access(X_OK)`
+  over `$PATH` split at `:` plus `/opt/homebrew/bin`, `~/.local/bin` and similar; Windows splits at `;`
+  and needs `.exe`/`.cmd` suffixes.
 
 ### Keyboard shortcuts and labels — `src/input.c`, `src/main.c`
 - `inp_mod()` accepts Cmd (Super) or Ctrl, so shortcuts work everywhere. But tooltips are written for
@@ -169,5 +172,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   they carry the session cookies. A port needs the equivalent (WebKitGTK `webkit_web_view_download_uri`,
   WebView2 `DownloadStarting`). The default folder is `$HOME/Documents/eLecTra` (POSIX `HOME`; Windows
   would want the Documents known folder).
+- Transcribing a streamed recording reads its sound with FFmpeg (`src/audiox.c`, own thread, the
+  same reconnect options) into a 16 kHz mono WAV: portable. Temporary files go to
+  `$TMPDIR/eLecTra-<uid>` (`courses_temp_dir`, `getuid`) and are removed at quit with `nftw`;
+  Windows needs `GetTempPath`, no uid, and a recursive delete without `nftw`.
 - Streams are plain HTTPS MP4 opened by FFmpeg (`vdec_open_cancellable`: reconnect options, a
   20 s read timeout, an interrupt callback for closing), so they work wherever FFmpeg has TLS.

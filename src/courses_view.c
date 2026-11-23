@@ -1,5 +1,6 @@
 // courses_view.c - The Courses view: sign-in, the WeBeep course list and a course's recordings
 #include "app.h"
+#include "config.h"
 #include "courses.h"
 #include "input.h"
 #include "platform.h"
@@ -420,10 +421,13 @@ static float course_tabs(Rectangle r, float top) {
             w = ui_measure(F.ui, use).x + 48;
             Rectangle b = { rx - w, top, w, 32 };
             if (ui_button(b, use, BTN_SECONDARY, ICON_SLIDES)) {
-                courses_download_slides();
-                use_course_for_transcription(dir);
+                char slides[2048];
+                courses_slides_dir(CO.courses[CO.open].name, slides, sizeof(slides));
+                courses_fetch_slides();
+                use_course_for_transcription(slides);
             }
-            if (ui_hover(b)) ui_tooltip("Download the course's PDFs and make this course folder the slides folder of a new transcription");
+            if (ui_hover(b)) ui_tooltip(CFG.stream_documents ? "Fetch the course's PDFs for a new transcription (on demand: not kept)"
+                                                             : "Download the course's PDFs and make the course folder the slides folder of a new transcription");
         }
     }
     int queued = !strcmp(A.course, CO.courses[CO.open].name) ? A.nvideos : 0;
