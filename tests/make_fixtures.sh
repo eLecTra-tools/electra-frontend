@@ -94,6 +94,21 @@ printf '%s\n' $'fake://webex/rec1b\trec1.mp4\t1\t0\t1\t30000\tExe 6' > stream-re
 echo SIGN-IN > sources-102.tsv
 cp ../slides.pdf slides.pdf
 printf 'Lezioni: lunedi e giovedi\n' > schedule.txt
+# notes of a recording transcribed from its stream, with documents on demand: the badges link to
+# Webex (the playing page, at a time) and to WeBeep (at a page); both open in eLecTra
+W=https://politecnicomilano.webex.com/recordingservice/sites/politecnicomilano/recording/0123abcd/playback
+printf '%s\n' "$W"$'\trec1.mp4\t0\t1\t1\t30000\tLecture 9 online' > stream-playback.tsv
+cat > online.tex <<EOF
+\documentclass[11pt]{article}
+\usepackage[colorlinks=true]{hyperref}
+\begin{document}
+\section{Transfer learning}
+\noindent\href{https://webeep.polimi.it/pluginfile.php/9/content/0/slides.pdf#page=2}{\textbf{[Slide 2: Slide two]}}\quad
+\href{$W#t=00:12}{\textbf{[Video 00:12]}}\par
+\end{document}
+EOF
+pdflatex -interaction=nonstopmode -halt-on-error online.tex >/dev/null
+rm -f online.aux online.log online.out online.tex
 printf '%s\n' \
     $'L\tCourse Aim & Organization\t\tLectures calendar\t\thttps://calendar.example.com/anndl' \
     $'F\tMateriali\tLecture Slides\t00 - Intro.pdf\t00 - Intro.pdf\tfake://file/slides.pdf' \

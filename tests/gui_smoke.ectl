@@ -268,6 +268,22 @@ wait-for "Lecture 0: warm-up"
 click "Lecture 0: warm-up"
 wait-until toast ~ "Cannot play" 10
 expect courses.opening == false
+# notes of a streamed recording: the video badge opens it from Webex at that time, the slide badge
+# fetches the document from WeBeep and shows that page
+open polimi/online.pdf
+idle
+link "Play recording from"
+wait-until active.title == "Lecture 9 online" 10
+expect active.path ~ "webex.com/recordingservice"
+expect active.time >= 11
+close
+tab online
+link "Open slide 2"
+wait-until active.title ~ "slides" 10
+expect active.page == 2
+close
+close
+view courses
 # a course whose page needs a new sign-in
 click "All courses"
 click "Fondamenti di Automatica"

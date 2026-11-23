@@ -363,6 +363,29 @@ void app_set_sidebar(bool open) {
 
 /* ================================================================ links */
 
+// A link target's file name as people read it: a web address's last part, without its query and
+// with %20 and the like decoded
+static void link_file_name(const char *path, char *out, int outlen) {
+    if (strncmp(path, "http", 4) != 0) {
+        snprintf(out, outlen, "%s", base_name(path));
+        return;
+    }
+    char last[1024];
+    snprintf(last, sizeof(last), "%s", base_name(path));
+    last[strcspn(last, "?#")] = '\0';
+    int k = 0;
+    for (const char *p = last; *p && k < outlen - 1; p++) {
+        if (p[0] == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+            char hex[3] = { p[1], p[2], 0 };
+            out[k++] = (char)strtol(hex, NULL, 16);
+            p += 2;
+        } else {
+            out[k++] = *p;
+        }
+    }
+    out[k] = '\0';
+}
+
 void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen) {
     LinkTarget t;
     char when[32];
@@ -372,10 +395,13 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
         fmt_clock(t.seconds, when, sizeof(when));
         snprintf(out, outlen, "Play recording from %s", when);
         break;
-    case LK_PDF:
-        if (t.page >= 0) snprintf(out, outlen, "Open slide %d of %s", t.page + 1, base_name(t.path));
-        else snprintf(out, outlen, "Open %s", base_name(t.path));
+    case LK_PDF: {
+        char name[512];
+        link_file_name(t.path, name, sizeof(name));
+        if (t.page >= 0) snprintf(out, outlen, "Open slide %d of %s", t.page + 1, name);
+        else snprintf(out, outlen, "Open %s", name);
         break;
+    }
     default:
         snprintf(out, outlen, "%s", uri);
     }
@@ -393,7 +419,9 @@ void app_follow_link(const char *uri, const char *doc_path) {
     case LK_PDF:
         if (!strncmp(t.path, "http", 4)) {   // a course document on WeBeep: fetched with the sign-in
             courses_open_document(t.path, t.page);
-            toast(false, "Opening %s from WeBeep", base_name(t.path));
+            char name[512];
+            link_file_name(t.path, name, sizeof(name));
+            toast(false, "Opening %s from WeBeep", name);
         } else if (access(t.path, R_OK) != 0) toast(true, "Slides not found: %s", base_name(t.path));
         else app_open(t.path, t.page, -1, true);
         break;

@@ -931,7 +931,7 @@ static void got_stream(char *text) {
         stop_opening();
         return;
     }
-    StreamReady info = { .replace = op.kind == OP_STREAM };
+    StreamReady info = { .replace = op.kind == OP_STREAM && op.replace };   // reconnecting a tab, not reopening
     COPY(info.path, path);
     if (op.kind == OP_PLAY) {
         Recording *r = find_rec(op.key);
