@@ -97,6 +97,8 @@ static void tab_json(SB *sb, int i) {
         sb_printf(sb, ",\"fit\":%s,\"busy\":%s,\"scroll\":", pdf_is_fit_width(t->pdf) ? "true" : "false",
                   pdf_busy(t->pdf) ? "true" : "false");
         sb_json_num(sb, pdf_scroll(t->pdf));
+        sb_puts(sb, ",\"tex_mb\":");
+        sb_json_num(sb, pdf_texture_bytes(t->pdf) / 1048576.0);
     } else {
         Video *v = t->video;
         sb_puts(sb, ",\"time\":");
@@ -242,6 +244,8 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "fit")) return OUT("%s", pdf_is_fit_width(t->pdf) ? "true" : "false");
             if (!strcmp(k, "scroll")) return OUT("%.1f", pdf_scroll(t->pdf));
             if (!strcmp(k, "scroll_x")) return OUT("%.1f", pdf_scroll_x(t->pdf));
+            if (!strcmp(k, "busy")) return OUT("%s", pdf_busy(t->pdf) ? "true" : "false");
+            if (!strcmp(k, "tex_mb")) return OUT("%.1f", pdf_texture_bytes(t->pdf) / 1048576.0);
         } else {
             if (!strcmp(k, "time")) return OUT("%.3f", video_time(t->video));
             if (!strcmp(k, "duration")) return OUT("%.3f", video_duration(t->video));
@@ -825,7 +829,10 @@ static int c_idle(SB *out) {
         P.frames = 0;
     }
     P.frames = app_busy() ? 0 : P.frames + 1;
-    if (P.frames >= 2) return C_OK;
+    if (P.frames >= 2) {
+        sb_printf(out, ",\"ms\":%.0f", (GetTime() - P.t0) * 1000);
+        return C_OK;
+    }
     if (timed_out(timeout_arg(1, 10))) return fail(out, "timeout");
     return C_WAIT;
 }

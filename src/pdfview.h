@@ -4,6 +4,7 @@
 
 #include "raylib.h"
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct PdfDoc PdfDoc;
 
@@ -29,6 +30,8 @@ float pdf_zoom(const PdfDoc *d);
 bool pdf_is_fit_width(const PdfDoc *d);
 float pdf_scroll(const PdfDoc *d);
 float pdf_scroll_x(const PdfDoc *d);
+size_t pdf_texture_bytes(const PdfDoc *d);   // GPU memory held by rendered pages
+void pdf_release(PdfDoc *d);                  // frees rendered pages (redrawn when next shown)
 
 void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
 void pdf_set_scroll(PdfDoc *d, float scroll);

@@ -1,4 +1,10 @@
 // pdfview.c - Continuous-scroll PDF viewer widget backed by MuPDF
+//
+// Rendering works like Preview: every page has a low-resolution base image that appears almost
+// at once, and the visible part of the page is drawn on top as tiles at the exact screen
+// resolution. Tiles are rasterized in parallel by a few worker threads from a per-page display
+// list, so memory follows the window size rather than the zoom level, and after a zoom only the
+// visible tiles are redrawn (the old ones stay on screen, scaled, until the new ones arrive).
 #include "pdfview.h"
 #include "input.h"
 #include "ui.h"
@@ -14,11 +20,14 @@
 #define PAGE_PAD 20.0f
 #define MIN_ZOOM 0.2f
 #define MAX_ZOOM 6.0f
-#define MAX_TEX_SIDE 8192.0f
-#define KEEP_AROUND 2        // pages kept as textures beyond the visible range
-#define RERENDER_DELAY 0.15  // seconds a zoom must be stable before re-rasterizing
+#define TILE 512                 // tile side in device pixels
+#define BASE_SIDE 1024.0f        // longest side of the low-resolution base image, in pixels
+#define NWORKERS 4               // rasterizer threads per document
+#define MAX_JOBS 128
+#define KEEP_AROUND 2            // pages beyond the visible ones that keep their base image
+#define KEEP_DLIST 4             // ...and their display list
+#define RERENDER_DELAY 0.06      // seconds a zoom must be stable before re-rasterizing tiles
 #define MAX_VISIBLE_LINKS 256
-#define MAX_REQ 16           // pages the renderer is asked for at once
 
 typedef struct {
     float x0, y0, x1, y1;    // relative to the page's top-left corner, in points
@@ -26,23 +35,43 @@ typedef struct {
     int target_page;         // internal destination, or -1 for external links
 } Link;
 
-// A page rasterized by the render thread, waiting for the main thread to upload it
+// tx < 0: the page's base image; otherwise tile (tx, ty) of the page rasterized at `scale`
+typedef struct {
+    int page, tx, ty;
+    float scale;
+} Job;
+
+// A finished job waiting for the main thread to upload it
 typedef struct Rendered {
     struct Rendered *next;
-    int page;
-    float scale;
-    int w, h;
+    Job job;
+    int x0, y0, w, h;        // pixel rectangle inside the page at job.scale
     unsigned char *rgba;     // NULL if rendering failed
-    Link *links;             // set the first time a page is rendered
+    Link *links;             // set by the job that first loaded the page
     int nlinks;
     bool has_links;
 } Rendered;
 
+typedef struct {
+    int page, tx, ty;
+    float scale;
+    int x0, y0, w, h;        // pixels inside the page at `scale`
+    Texture2D tex;
+    unsigned used;           // frame it was last drawn or wanted
+} Tile;
+
 // Main thread only, except the bounds, which are fixed after pdf_open
+typedef struct PdfDoc PdfDoc;
+
+typedef struct {
+    PdfDoc *d;
+    int index;
+} WorkerArg;
+
 typedef struct {
     float ox, oy, w, h;      // page bounds in points
-    Texture2D tex;
-    float tex_scale;
+    Texture2D base;
+    float base_scale;
     bool links_loaded, failed;
     Link *links;
     int nlinks;
@@ -71,25 +100,33 @@ struct PdfDoc {
     int nvis;
     bool busy;
 
-    // Render thread: the only user of `doc` after pdf_open, through its own cloned context
-    pthread_t thread;
-    bool thread_started;
-    fz_context *wctx;
-    bool *links_sent;        // render thread only
+    Tile *tiles;             // main thread
+    int ntiles, cap_tiles;
+    bool cache_empty;        // released while hidden: nothing to free until drawn again
+    unsigned frame;
+
+    // Workers. Only they touch `doc` after pdf_open, each through its own cloned context.
+    pthread_t threads[NWORKERS];
+    WorkerArg args[NWORKERS];
+    fz_context *wctx[NWORKERS];
+    int nthreads;
+    pthread_mutex_t doc_lock;     // one worker at a time loads pages and builds display lists
+    fz_display_list **dlist;      // per page, protected by doc_lock
+    bool *links_sent;             // protected by doc_lock
     pthread_mutex_t lock;
     pthread_cond_t wake;
     // ---- protected by lock
     bool quit;
-    int req[MAX_REQ], nreq;  // wanted pages, most urgent first
-    float req_scale;
-    int work_page;           // being rendered, or -1
-    float work_scale;
-    Rendered *done;          // finished pages, newest first
+    Job queue[MAX_JOBS];          // most urgent first
+    int nqueue;
+    Job working[NWORKERS];
+    bool is_working[NWORKERS];
+    Rendered *done;
 };
 
-static void *render_main(void *arg);
+static void *worker_main(void *arg);
 
-static fz_context *ctx;   // main thread; render threads use clones of it
+static fz_context *ctx;   // main thread; workers use clones of it
 static pthread_mutex_t fz_mutex[FZ_LOCK_MAX];
 
 static void fz_lock_cb(void *user, int lock) { pthread_mutex_lock(&fz_mutex[lock]); }
@@ -98,7 +135,8 @@ static void fz_unlock_cb(void *user, int lock) { pthread_mutex_unlock(&fz_mutex[
 bool pdf_init(void) {
     for (int i = 0; i < FZ_LOCK_MAX; i++) pthread_mutex_init(&fz_mutex[i], NULL);
     fz_locks_context locks = { NULL, fz_lock_cb, fz_unlock_cb };
-    ctx = fz_new_context(NULL, &locks, FZ_STORE_DEFAULT);
+    // decoded images and fonts shared by all documents
+    ctx = fz_new_context(NULL, &locks, 96 << 20);
     if (!ctx) return false;
     fz_try(ctx) fz_register_document_handlers(ctx);
     fz_catch(ctx) {
@@ -113,6 +151,14 @@ void pdf_shutdown(void) {
     if (ctx) fz_drop_context(ctx);
     ctx = NULL;
 }
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static bool job_eq(Job a, Job b) {
+    return a.page == b.page && a.tx == b.tx && a.ty == b.ty && fabsf(a.scale - b.scale) < 0.001f;
+}
+
+static float base_scale(const Page *pg) { return BASE_SIDE / fmaxf(pg->w, pg->h); }
 
 PdfDoc *pdf_open(const char *path, char *err, int errlen) {
     fz_document *volatile doc = NULL;
@@ -164,33 +210,36 @@ PdfDoc *pdf_open(const char *path, char *err, int errlen) {
         if (pg->w > d->max_w) d->max_w = pg->w;
     }
 
+    d->dlist = calloc(n, sizeof(fz_display_list *));
     d->links_sent = calloc(n, sizeof(bool));
-    d->work_page = -1;
+    pthread_mutex_init(&d->doc_lock, NULL);
     pthread_mutex_init(&d->lock, NULL);
     pthread_cond_init(&d->wake, NULL);
-    d->wctx = fz_clone_context(ctx);
-    if (!d->wctx || pthread_create(&d->thread, NULL, render_main, d) != 0) {
+
+    for (int i = 0; i < NWORKERS; i++) {
+        d->wctx[i] = fz_clone_context(ctx);
+        d->args[i] = (WorkerArg){ d, i };
+        if (!d->wctx[i] || pthread_create(&d->threads[i], NULL, worker_main, &d->args[i]) != 0) break;
+        d->nthreads++;
+    }
+    if (d->nthreads == 0) {
         snprintf(err, errlen, "cannot start the page renderer");
         pdf_close(d);
         return NULL;
     }
-    d->thread_started = true;
     return d;
 }
 
-static void free_links(Page *pg) {
-    for (int i = 0; i < pg->nlinks; i++) free(pg->links[i].uri);
-    free(pg->links);
-    pg->links = NULL;
-    pg->nlinks = 0;
+static void free_links(Link *links, int n) {
+    for (int i = 0; i < n; i++) free(links[i].uri);
+    free(links);
 }
 
 static void free_rendered(Rendered *r) {
     while (r) {
         Rendered *next = r->next;
         free(r->rgba);
-        for (int i = 0; i < r->nlinks; i++) free(r->links[i].uri);
-        free(r->links);
+        free_links(r->links, r->nlinks);
         free(r);
         r = next;
     }
@@ -198,21 +247,28 @@ static void free_rendered(Rendered *r) {
 
 void pdf_close(PdfDoc *d) {
     if (!d) return;
-    if (d->thread_started) {
-        pthread_mutex_lock(&d->lock);
-        d->quit = true;
-        pthread_cond_signal(&d->wake);
-        pthread_mutex_unlock(&d->lock);
-        pthread_join(d->thread, NULL);
+    pthread_mutex_lock(&d->lock);
+    d->quit = true;
+    pthread_cond_broadcast(&d->wake);
+    pthread_mutex_unlock(&d->lock);
+    for (int i = 0; i < d->nthreads; i++) pthread_join(d->threads[i], NULL);
+    for (int i = 0; i < d->npages; i++) {
+        if (d->dlist[i]) fz_drop_display_list(ctx, d->dlist[i]);
     }
-    if (d->wctx) fz_drop_context(d->wctx);
+    for (int i = 0; i < NWORKERS; i++) {
+        if (d->wctx[i]) fz_drop_context(d->wctx[i]);
+    }
     free_rendered(d->done);
+    free(d->dlist);
     free(d->links_sent);
+    pthread_mutex_destroy(&d->doc_lock);
     pthread_mutex_destroy(&d->lock);
     pthread_cond_destroy(&d->wake);
+    for (int i = 0; i < d->ntiles; i++) UnloadTexture(d->tiles[i].tex);
+    free(d->tiles);
     for (int i = 0; i < d->npages; i++) {
-        if (d->pages[i].tex.id) UnloadTexture(d->pages[i].tex);
-        free_links(&d->pages[i]);
+        if (d->pages[i].base.id) UnloadTexture(d->pages[i].base);
+        free_links(d->pages[i].links, d->pages[i].nlinks);
     }
     free(d->pages);
     free(d->offs);
@@ -241,9 +297,30 @@ int pdf_visible_links(const PdfDoc *d, PdfLinkInfo *out, int max) {
     return n;
 }
 
-bool pdf_busy(const PdfDoc *d) { return d->busy || d->animating || d->elastic; }
+size_t pdf_texture_bytes(const PdfDoc *d) {
+    size_t n = 0;
+    for (int i = 0; i < d->npages; i++) n += (size_t)d->pages[i].base.width * d->pages[i].base.height * 4;
+    for (int i = 0; i < d->ntiles; i++) n += (size_t)d->tiles[i].w * d->tiles[i].h * 4;
+    return n;
+}
 
-static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+void pdf_release(PdfDoc *d) {
+    if (!d->ntiles && d->cache_empty) return;
+    for (int i = 0; i < d->ntiles; i++) UnloadTexture(d->tiles[i].tex);
+    d->ntiles = 0;
+    for (int i = 0; i < d->npages; i++) {
+        if (d->pages[i].base.id) UnloadTexture(d->pages[i].base);
+        d->pages[i].base = (Texture2D){ 0 };
+    }
+    pthread_mutex_lock(&d->lock);
+    d->nqueue = 0;
+    pthread_mutex_unlock(&d->lock);
+    d->cache_empty = true;
+}
+
+bool pdf_busy(const PdfDoc *d) {
+    return d->busy || d->animating || d->elastic || GetTime() - d->zoom_changed < RERENDER_DELAY + 0.03;
+}
 
 static void layout(PdfDoc *d);
 
@@ -284,7 +361,7 @@ void pdf_fit_width(PdfDoc *d) {
     d->zoom_changed = GetTime();
 }
 
-/* ---------------------------------------------------------------- render thread */
+/* ---------------------------------------------------------------- workers */
 
 static void load_links(PdfDoc *d, fz_context *c, int i, fz_page *page, Rendered *r) {
     const Page *pg = &d->pages[i];
@@ -315,38 +392,64 @@ static void load_links(PdfDoc *d, fz_context *c, int i, fz_page *page, Rendered 
     fz_catch(c) { /* keep whatever links were collected */ }
 }
 
-// Rasterizes page i to opaque RGBA (uploads faster than RGB)
-static Rendered *render_page(PdfDoc *d, fz_context *c, int i, float scale, bool want_links) {
-    const Page *pg = &d->pages[i];
-    float side = fmaxf(pg->w, pg->h) * scale;
-    if (side > MAX_TEX_SIDE) scale *= MAX_TEX_SIDE / side;
-    Rendered *r = calloc(1, sizeof(*r));
-    r->page = i;
-    r->scale = scale;
+// The page's display list (built on first use), with a reference for the caller
+static fz_display_list *get_dlist(PdfDoc *d, fz_context *c, int i, Rendered *r) {
+    fz_display_list *volatile dl = NULL;
+    pthread_mutex_lock(&d->doc_lock);
+    if (!d->dlist[i]) {
+        fz_page *volatile page = NULL;
+        fz_try(c) {
+            page = fz_load_page(c, d->doc, i);
+            d->dlist[i] = fz_new_display_list_from_page(c, page);
+            if (!d->links_sent[i]) {
+                load_links(d, c, i, page, r);
+                d->links_sent[i] = true;
+            }
+        }
+        fz_always(c) fz_drop_page(c, page);
+        fz_catch(c) { /* d->dlist[i] stays NULL: the page failed */ }
+    }
+    if (d->dlist[i]) dl = fz_keep_display_list(c, d->dlist[i]);
+    pthread_mutex_unlock(&d->doc_lock);
+    return dl;
+}
 
-    fz_page *volatile page = NULL;
+static Rendered *run_job(PdfDoc *d, fz_context *c, Job job) {
+    const Page *pg = &d->pages[job.page];
+    Rendered *r = calloc(1, sizeof(*r));
+    r->job = job;
+    fz_display_list *dl = get_dlist(d, c, job.page, r);
+    if (!dl) return r;
+
+    // page space -> pixels with the page's top-left corner at (0, 0)
+    fz_matrix m = fz_concat(fz_translate(-pg->ox, -pg->oy), fz_scale(job.scale, job.scale));
+    fz_irect page_px = fz_round_rect(fz_transform_rect(fz_make_rect(pg->ox, pg->oy, pg->ox + pg->w, pg->oy + pg->h), m));
+    fz_irect box = page_px;
+    if (job.tx >= 0) {
+        fz_irect tile = { job.tx * TILE, job.ty * TILE, (job.tx + 1) * TILE, (job.ty + 1) * TILE };
+        box = fz_intersect_irect(page_px, tile);
+    }
+
     fz_pixmap *volatile pix = NULL;
     fz_device *volatile dev = NULL;
     fz_try(c) {
-        page = fz_load_page(c, d->doc, i);
-        fz_matrix m = fz_scale(scale, scale);
-        fz_irect box = fz_round_rect(fz_transform_rect(fz_bound_page(c, page), m));
         pix = fz_new_pixmap_with_bbox(c, fz_device_rgb(c), box, NULL, 1);
         fz_clear_pixmap_with_value(c, pix, 255);   // white and opaque
         dev = fz_new_draw_device(c, fz_identity, pix);
-        fz_run_page(c, page, dev, m, NULL);
+        fz_run_display_list(c, dl, dev, m, fz_rect_from_irect(box), NULL);
         fz_close_device(c, dev);
-        if (want_links) load_links(d, c, i, page, r);
     }
     fz_always(c) {
         fz_drop_device(c, dev);
-        fz_drop_page(c, page);
+        fz_drop_display_list(c, dl);
     }
     fz_catch(c) {
         if (pix) fz_drop_pixmap(c, pix);
         return r;   // rgba == NULL: failed
     }
 
+    r->x0 = box.x0;
+    r->y0 = box.y0;
     r->w = fz_pixmap_width(c, pix);
     r->h = fz_pixmap_height(c, pix);
     ptrdiff_t stride = fz_pixmap_stride(c, pix);
@@ -359,46 +462,64 @@ static Rendered *render_page(PdfDoc *d, fz_context *c, int i, float scale, bool 
     return r;
 }
 
-static void *render_main(void *arg) {
-    PdfDoc *d = arg;
+static void *worker_main(void *arg) {
+    PdfDoc *d = ((WorkerArg *)arg)->d;
+    int me = ((WorkerArg *)arg)->index;
     for (;;) {
         pthread_mutex_lock(&d->lock);
-        while (!d->quit && d->nreq == 0) pthread_cond_wait(&d->wake, &d->lock);
+        while (!d->quit && d->nqueue == 0) pthread_cond_wait(&d->wake, &d->lock);
         if (d->quit) {
             pthread_mutex_unlock(&d->lock);
             break;
         }
-        int page = d->req[0];
-        float scale = d->req_scale;
-        memmove(d->req, d->req + 1, sizeof(int) * --d->nreq);
-        d->work_page = page;
-        d->work_scale = scale;
+        Job job = d->queue[0];
+        memmove(d->queue, d->queue + 1, sizeof(Job) * --d->nqueue);
+        d->working[me] = job;
+        d->is_working[me] = true;
         pthread_mutex_unlock(&d->lock);
 
-        bool want_links = !d->links_sent[page];
-        d->links_sent[page] = true;
-        Rendered *r = render_page(d, d->wctx, page, scale, want_links);
+        Rendered *r = run_job(d, d->wctx[me], job);
 
         pthread_mutex_lock(&d->lock);
         r->next = d->done;
         d->done = r;
-        d->work_page = -1;
+        d->is_working[me] = false;
         pthread_mutex_unlock(&d->lock);
     }
     return NULL;
 }
 
-/* ---------------------------------------------------------------- main thread side */
+/* ---------------------------------------------------------------- tile cache (main thread) */
 
-// Uploads finished pages; returns true if anything arrived
-static bool collect_rendered(PdfDoc *d, float want) {
+static Tile *find_tile(PdfDoc *d, int page, int tx, int ty, float scale) {
+    for (int i = 0; i < d->ntiles; i++) {
+        Tile *t = &d->tiles[i];
+        if (t->page == page && t->tx == tx && t->ty == ty && fabsf(t->scale - scale) < 0.001f) return t;
+    }
+    return NULL;
+}
+
+static void drop_tile(PdfDoc *d, int i) {
+    UnloadTexture(d->tiles[i].tex);
+    d->tiles[i] = d->tiles[--d->ntiles];
+}
+
+static Texture2D upload(const Rendered *r) {
+    Image img = { .data = r->rgba, .width = r->w, .height = r->h, .mipmaps = 1,
+                  .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    Texture2D t = LoadTextureFromImage(img);
+    SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+    return t;
+}
+
+// Uploads what the workers finished
+static void collect_rendered(PdfDoc *d) {
     pthread_mutex_lock(&d->lock);
     Rendered *list = d->done;
     d->done = NULL;
     pthread_mutex_unlock(&d->lock);
-    bool any = list != NULL;
     for (Rendered *r = list; r; r = r->next) {
-        Page *pg = &d->pages[r->page];
+        Page *pg = &d->pages[r->job.page];
         if (r->has_links && !pg->links_loaded) {
             pg->links = r->links;
             pg->nlinks = r->nlinks;
@@ -410,43 +531,28 @@ static bool collect_rendered(PdfDoc *d, float want) {
             pg->failed = true;
             continue;
         }
-        // keep whichever texture is closer to the wanted resolution
-        if (pg->tex.id && fabsf(pg->tex_scale - want) <= fabsf(r->scale - want)) continue;
-        Image img = { .data = r->rgba, .width = r->w, .height = r->h, .mipmaps = 1,
-                      .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
-        if (pg->tex.id) UnloadTexture(pg->tex);
-        pg->tex = LoadTextureFromImage(img);
-        SetTextureFilter(pg->tex, TEXTURE_FILTER_BILINEAR);
-        pg->tex_scale = r->scale;
+        if (r->job.tx < 0) {
+            if (pg->base.id) UnloadTexture(pg->base);
+            pg->base = upload(r);
+            pg->base_scale = r->job.scale;
+            continue;
+        }
+        if (find_tile(d, r->job.page, r->job.tx, r->job.ty, r->job.scale)) continue;
+        if (d->ntiles == d->cap_tiles) {
+            d->cap_tiles = d->cap_tiles ? d->cap_tiles * 2 : 64;
+            d->tiles = realloc(d->tiles, sizeof(Tile) * d->cap_tiles);
+        }
+        d->tiles[d->ntiles++] = (Tile){ r->job.page, r->job.tx, r->job.ty, r->job.scale,
+                                        r->x0, r->y0, r->w, r->h, upload(r), d->frame };
     }
     free_rendered(list);
-    return any;
 }
 
-// Replaces the render queue with the pages needed now; returns true while any of them is missing
-static bool request_pages(PdfDoc *d, const int *pages, int n, float want, bool zoom_stable) {
-    int req[MAX_REQ], nreq = 0;
-    bool missing = false;
-    pthread_mutex_lock(&d->lock);
-    for (int k = 0; k < n && nreq < MAX_REQ; k++) {
-        int i = pages[k];
-        if (i < 0 || i >= d->npages) continue;
-        Page *pg = &d->pages[i];
-        bool need = !pg->failed && (pg->tex.id == 0 || (zoom_stable && fabsf(pg->tex_scale - want) > 0.01f));
-        if (!need) continue;
-        missing = true;
-        if (d->work_page == i && fabsf(d->work_scale - want) < 0.01f) continue;   // already on it
-        bool dup = false;
-        for (Rendered *r = d->done; r && !dup; r = r->next) dup = r->page == i && fabsf(r->scale - want) < 0.01f;
-        if (!dup) req[nreq++] = i;
-    }
-    memcpy(d->req, req, sizeof(int) * nreq);
-    d->nreq = nreq;
-    d->req_scale = want;
-    if (nreq) pthread_cond_signal(&d->wake);
-    if (d->work_page >= 0) missing = true;
-    pthread_mutex_unlock(&d->lock);
-    return missing;
+// Is the job already done, queued or being worked on? (lock held)
+static bool job_pending(PdfDoc *d, Job j) {
+    for (int i = 0; i < d->nthreads; i++) if (d->is_working[i] && job_eq(d->working[i], j)) return true;
+    for (Rendered *r = d->done; r; r = r->next) if (job_eq(r->job, j)) return true;
+    return false;
 }
 
 static void layout(PdfDoc *d) {
@@ -458,8 +564,17 @@ static void layout(PdfDoc *d) {
     d->total_h = y - PAGE_GAP + PAGE_PAD;
 }
 
+// Draws a texture holding pixels (x0, y0, w, h) of the page rasterized at `scale`
+static void draw_part(Texture2D tex, Rectangle pr, float zoom, float scale, int x0, int y0, int w, int h) {
+    float k = zoom / scale;   // view units per pixel
+    Rectangle dst = { pr.x + x0 * k, pr.y + y0 * k, w * k, h * k };
+    DrawTexturePro(tex, (Rectangle){ 0, 0, (float)w, (float)h }, dst, (Vector2){ 0, 0 }, 0, WHITE);
+}
+
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     d->view_area = area;
+    d->frame++;
+    d->cache_empty = false;
     PdfViewResult res = { .hover_page = -1 };
     Vector2 mouse = inp_mouse();
     bool hover = input && CheckCollisionPointRec(mouse, area);
@@ -553,38 +668,124 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     d->scroll_x = clampf(d->scroll_x, 0, max_scroll_x);
     float x_base = area.x + (content_w < area.width ? (area.width - content_w) / 2 : -d->scroll_x);
 
+    /* ---- what should be rasterized: base images first (they show up fastest), then the
+            visible tiles nearest the center, then a margin of tiles above and below */
+    float want = d->zoom * dpi;   // pixels per point on screen
+    bool zoom_stable = GetTime() - d->zoom_changed > RERENDER_DELAY;
+    collect_rendered(d);
+
+    Job jobs[MAX_JOBS];
+    int njobs = 0;
+    bool missing = false;   // something visible is not on screen at full resolution yet
+    float margin = area.height * 0.5f;
+    Rectangle reach = { area.x, area.y - margin, area.width, area.height + 2 * margin };
+    int first = -1, last = -1;
+    d->current = 0;
+    for (int i = 0; i < d->npages; i++) {
+        if (d->offs[i] <= d->scroll + area.height * 0.35f) d->current = i;
+        float top = area.y + d->offs[i] - d->scroll;
+        if (top + d->pages[i].h * d->zoom >= area.y && top <= area.y + area.height) {
+            if (first < 0) first = i;
+            last = i;
+        }
+    }
+
+    pthread_mutex_lock(&d->lock);
+#define WANT(j, visible)                                                                    \
+    do {                                                                                    \
+        Job j_ = (j);                                                                       \
+        if (visible) missing = true;                                                        \
+        if (njobs < MAX_JOBS && !job_pending(d, j_)) jobs[njobs++] = j_;                    \
+    } while (0)
+    for (int pass = 0; pass < 3 && first >= 0; pass++) {
+        // pass 0: base images of visible pages; 1: tiles of visible pages; 2: neighbors' base images
+        int from = pass == 2 ? first - KEEP_AROUND : first, to = pass == 2 ? last + KEEP_AROUND : last;
+        for (int i = from > 0 ? from : 0; i <= to && i < d->npages; i++) {
+            Page *pg = &d->pages[i];
+            if (pg->failed) continue;
+            if (pass != 1) {
+                if (!pg->base.id) WANT(((Job){ i, -1, -1, base_scale(pg) }), pass == 0);
+                continue;
+            }
+            if (want <= pg->base_scale * 1.01f || !pg->base.id) continue;   // base is sharp enough
+            if (!zoom_stable) {
+                missing = true;
+                continue;
+            }
+            // tiles of this page inside the visible area plus the margin, center-out
+            float top = area.y + d->offs[i] - d->scroll;
+            Rectangle pr = { x_base + PAGE_PAD + (d->max_w * d->zoom - pg->w * d->zoom) / 2, top, pg->w * d->zoom, pg->h * d->zoom };
+            float k = want / d->zoom;   // pixels per view unit
+            int ntx = (int)ceilf(pg->w * want / TILE), nty = (int)ceilf(pg->h * want / TILE);
+            int tx0 = (int)floorf((reach.x - pr.x) * k / TILE), tx1 = (int)floorf((reach.x + reach.width - pr.x) * k / TILE);
+            int ty0 = (int)floorf((reach.y - pr.y) * k / TILE), ty1 = (int)floorf((reach.y + reach.height - pr.y) * k / TILE);
+            tx0 = tx0 < 0 ? 0 : tx0;
+            ty0 = ty0 < 0 ? 0 : ty0;
+            tx1 = tx1 >= ntx ? ntx - 1 : tx1;
+            ty1 = ty1 >= nty ? nty - 1 : ty1;
+            float cx = (area.x + area.width / 2 - pr.x) * k / TILE, cy = (area.y + area.height / 2 - pr.y) * k / TILE;
+            // collect, then order by distance from the center of the view
+            Job cand[512];
+            float dist[512];
+            int nc = 0;
+            for (int ty = ty0; ty <= ty1; ty++) {
+                for (int tx = tx0; tx <= tx1 && nc < 512; tx++) {
+                    Tile *t = find_tile(d, i, tx, ty, want);
+                    if (t) {
+                        t->used = d->frame;
+                        continue;
+                    }
+                    cand[nc] = (Job){ i, tx, ty, want };
+                    dist[nc++] = (tx + 0.5f - cx) * (tx + 0.5f - cx) + (ty + 0.5f - cy) * (ty + 0.5f - cy);
+                }
+            }
+            for (int a = 1; a < nc; a++) {
+                for (int b = a; b > 0 && dist[b] < dist[b - 1]; b--) {
+                    float tf = dist[b]; dist[b] = dist[b - 1]; dist[b - 1] = tf;
+                    Job tj = cand[b]; cand[b] = cand[b - 1]; cand[b - 1] = tj;
+                }
+            }
+            for (int c = 0; c < nc; c++) {
+                float px0 = pr.x + cand[c].tx * TILE / k, py0 = pr.y + cand[c].ty * TILE / k;
+                bool visible = CheckCollisionRecs((Rectangle){ px0, py0, TILE / k, TILE / k }, area);
+                WANT(cand[c], visible);
+            }
+        }
+    }
+#undef WANT
+    for (int i = 0; i < d->nthreads; i++) if (d->is_working[i]) missing = true;
+    memcpy(d->queue, jobs, sizeof(Job) * njobs);
+    d->nqueue = njobs;
+    if (njobs) pthread_cond_broadcast(&d->wake);
+    pthread_mutex_unlock(&d->lock);
+    d->busy = missing;
+
     /* ---- draw pages */
     BeginScissorMode((int)area.x, (int)area.y, (int)area.width, (int)area.height);
     DrawRectangleRec(area, T.page_bg);
-
-    float want = d->zoom * dpi;
-    bool zoom_stable = GetTime() - d->zoom_changed > RERENDER_DELAY;
-    collect_rendered(d, want);
-    int first = -1, last = -1;
-    d->current = 0;
     d->nvis = 0;
-    d->busy = false;
-    for (int i = 0; i < d->npages; i++) {
-        if (d->offs[i] <= d->scroll + area.height * 0.35f) d->current = i;
-    }
-
-    for (int i = 0; i < d->npages; i++) {
+    for (int i = first; i >= 0 && i <= last; i++) {
         Page *pg = &d->pages[i];
         float top = area.y + d->offs[i] - d->scroll;
         float ph = pg->h * d->zoom, pw = pg->w * d->zoom;
-        if (top + ph < area.y || top > area.y + area.height) continue;
-        if (first < 0) first = i;
-        last = i;
-
-        Rectangle pr = { x_base + PAGE_PAD + (d->max_w * d->zoom - pw) / 2, top, pw, ph };
+        // on whole device pixels, so tiles at full resolution map 1:1 to the screen
+        Rectangle pr = { roundf((x_base + PAGE_PAD + (d->max_w * d->zoom - pw) / 2) * dpi) / dpi, roundf(top * dpi) / dpi, pw, ph };
         DrawRectangleRec((Rectangle){ pr.x + 1, pr.y + 3, pr.width, pr.height }, (Color){ 0, 0, 0, 90 });
         DrawRectangleRec(pr, WHITE);
 
-        if (pg->tex.id) {
-            DrawTexturePro(pg->tex, (Rectangle){ 0, 0, (float)pg->tex.width, (float)pg->tex.height }, pr,
-                           (Vector2){ 0, 0 }, 0, WHITE);
-        } else if (pg->failed) {
-            ui_text_in(F.ui, "Could not render this page", pr, 1, T.danger);
+        if (pg->base.id) draw_part(pg->base, pr, d->zoom, pg->base_scale, 0, 0, pg->base.width, pg->base.height);
+        else if (pg->failed) ui_text_in(F.ui, "Could not render this page", pr, 1, T.danger);
+        // tiles from an earlier zoom (scaled) under the current ones
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < d->ntiles; k++) {
+                Tile *t = &d->tiles[k];
+                if (t->page != i || (fabsf(t->scale - want) < 0.001f) != (pass == 1)) continue;
+                float s = d->zoom / t->scale;
+                Rectangle dst = { pr.x + t->x0 * s, pr.y + t->y0 * s, t->w * s, t->h * s };
+                if (!CheckCollisionRecs(dst, area)) continue;
+                t->used = d->frame;
+                draw_part(t->tex, pr, d->zoom, t->scale, t->x0, t->y0, t->w, t->h);
+            }
         }
 
         for (int k = 0; k < pg->nlinks; k++) {
@@ -615,23 +816,28 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     }
     EndScissorMode();
 
-    /* ---- ask the renderer for what is visible, then one page beyond each edge */
-    if (first >= 0) {
-        int wanted[MAX_REQ], n = 0;
-        for (int i = first; i <= last && n < MAX_REQ - 2; i++) wanted[n++] = i;
-        wanted[n++] = last + 1;
-        wanted[n++] = first - 1;
-        int vis_n = last - first + 1;
-        d->busy = request_pages(d, wanted, vis_n < MAX_REQ - 2 ? vis_n : MAX_REQ - 2, want, zoom_stable);
-        if (!d->busy) request_pages(d, wanted, n, want, zoom_stable);   // prefetch once the view is complete
+    /* ---- forget what is no longer needed */
+    for (int k = d->ntiles - 1; k >= 0; k--) {
+        Tile *t = &d->tiles[k];
+        bool current = fabsf(t->scale - want) < 0.001f;
+        // tiles of an older zoom go once the new ones are complete; others when out of reach
+        if ((!current && !missing) || d->frame - t->used > 2) drop_tile(d, k);
     }
-
-    /* ---- release textures far from the viewport */
     for (int i = 0; i < d->npages; i++) {
-        if (d->pages[i].tex.id && (i < first - KEEP_AROUND || i > last + KEEP_AROUND)) {
-            UnloadTexture(d->pages[i].tex);
-            d->pages[i].tex = (Texture2D){ 0 };
+        if (d->pages[i].base.id && (first < 0 || i < first - KEEP_AROUND || i > last + KEEP_AROUND)) {
+            UnloadTexture(d->pages[i].base);
+            d->pages[i].base = (Texture2D){ 0 };
         }
+    }
+    // display lists of distant pages (never wait for a worker that is building one)
+    if (first >= 0 && pthread_mutex_trylock(&d->doc_lock) == 0) {
+        for (int i = 0; i < d->npages; i++) {
+            if (d->dlist[i] && (i < first - KEEP_DLIST || i > last + KEEP_DLIST)) {
+                fz_drop_display_list(ctx, d->dlist[i]);
+                d->dlist[i] = NULL;
+            }
+        }
+        pthread_mutex_unlock(&d->doc_lock);
     }
 
     /* ---- scrollbar */
@@ -651,7 +857,7 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
             d->scroll = clampf(t, 0, 1) * max_scroll;
         }
         Color c = (over || d->dragging_bar) ? T.muted : T.faint;
-        DrawRectangleRounded(thumb, 1.0f, 6, c);
+        ui_rounded(thumb, 1.0f, c);
     }
     return res;
 }

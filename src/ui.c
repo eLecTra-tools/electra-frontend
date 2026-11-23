@@ -253,19 +253,189 @@ void ui_text_in(UIFont f, const char *s, Rectangle r, int align, Color c) {
     ui_text(f, buf, x, r.y + (r.height - f.size) / 2, c);
 }
 
-/* ---------------------------------------------------------------- shapes */
+/* ---------------------------------------------------------------- shapes
+ *
+ * The window has no MSAA (on a Retina screen the multisampled framebuffer alone costs ~200 MB), so
+ * raylib's own curves and diagonals would be jagged. Instead, curved shapes are rasterized here on
+ * the CPU with 8x8 supersampling into small cached coverage textures (white, alpha = coverage) and
+ * drawn tinted at whole device pixels. Straight edges stay plain rectangles.
+ */
 
-static void rrect(Rectangle r, float radius, Color c) {
-    float m = fminf(r.width, r.height);
-    if (m <= 0) return;
-    DrawRectangleRounded(r, fminf(1.0f, 2 * radius / m), 8, c);
+typedef enum { SH_SEG, SH_ARC, SH_TRI, SH_RBOX } ShapeKind;
+
+// Coordinates in pixels of the texture being rasterized
+typedef struct {
+    ShapeKind kind;
+    float v[7];
+    // SEG: ax ay bx by thickness (butt ends, like DrawLineEx)
+    // ARC: cx cy r_in r_out from_deg to_deg (clockwise from +x, as DrawRing)
+    // TRI: x0 y0 x1 y1 x2 y2
+    // RBOX: x0 y0 x1 y1 radius stroke (0 = filled; else centered on the outline)
+} Shape;
+
+static bool shape_hit(const Shape *sh, float x, float y) {
+    const float *v = sh->v;
+    switch (sh->kind) {
+    case SH_SEG: {
+        float dx = v[2] - v[0], dy = v[3] - v[1], len = sqrtf(dx * dx + dy * dy);
+        if (len <= 0) return false;
+        float u = ((x - v[0]) * dx + (y - v[1]) * dy) / len;
+        float w = ((x - v[0]) * dy - (y - v[1]) * dx) / len;
+        return u >= 0 && u <= len && fabsf(w) <= v[4] / 2;
+    }
+    case SH_ARC: {
+        float dx = x - v[0], dy = y - v[1], d = sqrtf(dx * dx + dy * dy);
+        if (d < v[2] || d > v[3]) return false;
+        if (v[5] - v[4] >= 360) return true;
+        float a = atan2f(dy, dx) * RAD2DEG;
+        return fmodf(a - v[4] + 720, 360) <= v[5] - v[4];
+    }
+    case SH_TRI: {
+        float d0 = (v[2] - v[0]) * (y - v[1]) - (v[3] - v[1]) * (x - v[0]);
+        float d1 = (v[4] - v[2]) * (y - v[3]) - (v[5] - v[3]) * (x - v[2]);
+        float d2 = (v[0] - v[4]) * (y - v[5]) - (v[1] - v[5]) * (x - v[4]);
+        return (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0);
+    }
+    case SH_RBOX: {
+        float cx = (v[0] + v[2]) / 2, cy = (v[1] + v[3]) / 2, r = v[4];
+        float qx = fabsf(x - cx) - ((v[2] - v[0]) / 2 - r), qy = fabsf(y - cy) - ((v[3] - v[1]) / 2 - r);
+        float ox = fmaxf(qx, 0), oy = fmaxf(qy, 0);
+        float d = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0) - r;
+        return v[5] > 0 ? fabsf(d) <= v[5] / 2 : d <= 0;
+    }
+    }
+    return false;
 }
 
-static void rrect_lines(Rectangle r, float radius, float thick, Color c) {
-    float m = fminf(r.width, r.height);
-    if (m <= 0) return;
-    DrawRectangleRoundedLinesEx(r, fminf(1.0f, 2 * radius / m), 8, thick, c);
+static Texture2D rasterize(const Shape *shapes, int n, int w, int h) {
+    enum { SS = 8 };
+    unsigned char *px = malloc((size_t)w * h * 4);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int hits = 0;
+            for (int sy = 0; sy < SS; sy++) {
+                for (int sx = 0; sx < SS; sx++) {
+                    float fx = x + (sx + 0.5f) / SS, fy = y + (sy + 0.5f) / SS;
+                    for (int i = 0; i < n; i++) {
+                        if (shape_hit(&shapes[i], fx, fy)) {
+                            hits++;
+                            break;
+                        }
+                    }
+                }
+            }
+            unsigned char *p = px + ((size_t)y * w + x) * 4;
+            p[0] = p[1] = p[2] = 255;
+            p[3] = (unsigned char)((hits * 255 + SS * SS / 2) / (SS * SS));
+        }
+    }
+    Image img = { .data = px, .width = w, .height = h, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    Texture2D t = LoadTextureFromImage(img);
+    SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+    free(px);
+    return t;
 }
+
+// Cached coverage textures: icons (kind = icon id, a = side in px), discs and rings
+enum { TEX_DISC = -1, TEX_RING = -2, TEX_SPINNER = -3 };
+#define MAX_SHAPE_TEX 160
+static struct { int kind, a, b; Texture2D tex; } shape_tex[MAX_SHAPE_TEX];
+static int nshape_tex;
+
+static Texture2D *cached_tex(int kind, int a, int b) {
+    for (int i = 0; i < nshape_tex; i++) {
+        if (shape_tex[i].kind == kind && shape_tex[i].a == a && shape_tex[i].b == b) return &shape_tex[i].tex;
+    }
+    return NULL;
+}
+
+static Texture2D *cache_tex(int kind, int a, int b, Texture2D t) {
+    if (nshape_tex == MAX_SHAPE_TEX) ui_unload_shapes();   // only if sizes keep changing; rebuilt on demand
+    shape_tex[nshape_tex] = (typeof(shape_tex[0])){ kind, a, b, t };
+    return &shape_tex[nshape_tex++].tex;
+}
+
+void ui_unload_shapes(void) {
+    for (int i = 0; i < nshape_tex; i++) UnloadTexture(shape_tex[i].tex);
+    nshape_tex = 0;
+}
+
+// A disc of radius r px, or a ring of thickness t px inside it (t = 0: disc); 2r x 2r pixels
+static Texture2D round_tex(int r, int t) {
+    Texture2D *c = cached_tex(t ? TEX_RING : TEX_DISC, r, t);
+    if (c) return *c;
+    Shape sh = { SH_ARC, { (float)r, (float)r, t ? (float)(r - t) : 0, (float)r, 0, 360 } };
+    return *cache_tex(t ? TEX_RING : TEX_DISC, r, t, rasterize(&sh, 1, 2 * r, 2 * r));
+}
+
+static float dev(float v) { return roundf(v * U.dpi); }   // points -> whole device pixels
+
+// Draws a part of a coverage texture at device-pixel coordinates
+static void blit(Texture2D t, float sx, float sy, float w, float h, float x, float y, Color c) {
+    float k = 1 / U.dpi;
+    DrawTexturePro(t, (Rectangle){ sx, sy, w, h }, (Rectangle){ x * k, y * k, w * k, h * k }, (Vector2){ 0, 0 }, 0, c);
+}
+
+static void dev_rect(float x, float y, float w, float h, Color c) {
+    if (w > 0 && h > 0) DrawRectangleRec((Rectangle){ x / U.dpi, y / U.dpi, w / U.dpi, h / U.dpi }, c);
+}
+
+// Rounded rectangle with the corner arcs anti-aliased; corners and edges never overlap, so
+// translucent colors blend evenly
+static void rrect_px(Rectangle r, float radius, float thick, Color c) {
+    float x0 = dev(r.x), y0 = dev(r.y), x1 = dev(r.x + r.width), y1 = dev(r.y + r.height);
+    float w = x1 - x0, h = y1 - y0;
+    if (w <= 0 || h <= 0) return;
+    int R = (int)fminf(dev(radius), floorf(fminf(w, h) / 2));
+    int T = thick > 0 ? (int)fmaxf(1, dev(thick)) : 0;
+    if (R < 1 || (T && R < T)) {   // square corners
+        if (!T) dev_rect(x0, y0, w, h, c);
+        else {
+            dev_rect(x0, y0, w, T, c);
+            dev_rect(x0, y1 - T, w, T, c);
+            dev_rect(x0, y0 + T, T, h - 2 * T, c);
+            dev_rect(x1 - T, y0 + T, T, h - 2 * T, c);
+        }
+        return;
+    }
+    Texture2D tex = round_tex(R, T);
+    blit(tex, 0, 0, R, R, x0, y0, c);
+    blit(tex, R, 0, R, R, x1 - R, y0, c);
+    blit(tex, 0, R, R, R, x0, y1 - R, c);
+    blit(tex, R, R, R, R, x1 - R, y1 - R, c);
+    if (!T) {
+        dev_rect(x0 + R, y0, w - 2 * R, R, c);
+        dev_rect(x0, y0 + R, w, h - 2 * R, c);
+        dev_rect(x0 + R, y1 - R, w - 2 * R, R, c);
+    } else {
+        dev_rect(x0 + R, y0, w - 2 * R, T, c);
+        dev_rect(x0 + R, y1 - T, w - 2 * R, T, c);
+        dev_rect(x0, y0 + R, T, h - 2 * R, c);
+        dev_rect(x1 - T, y0 + R, T, h - 2 * R, c);
+    }
+}
+
+void ui_rrect(Rectangle r, float radius, Color c) { rrect_px(r, radius, 0, c); }
+// Outlines go around the rectangle, as raylib's DrawRectangleRoundedLinesEx draws them
+static Rectangle grow(Rectangle r, float k) { return (Rectangle){ r.x - k, r.y - k, r.width + 2 * k, r.height + 2 * k }; }
+
+void ui_rrect_lines(Rectangle r, float radius, float thick, Color c) { rrect_px(grow(r, thick), radius + thick, thick, c); }
+void ui_rounded(Rectangle r, float roundness, Color c) { rrect_px(r, roundness * fminf(r.width, r.height) / 2, 0, c); }
+void ui_rounded_lines(Rectangle r, float roundness, float thick, Color c) {
+    ui_rrect_lines(r, roundness * fminf(r.width, r.height) / 2, thick, c);
+}
+
+void ui_circle(Vector2 center, float radius, Color c) {
+    rrect_px((Rectangle){ center.x - radius, center.y - radius, 2 * radius, 2 * radius }, radius, 0, c);
+}
+
+void ui_ring(Vector2 center, float radius, float thick, Color c) {
+    rrect_px((Rectangle){ center.x - radius, center.y - radius, 2 * radius, 2 * radius }, radius, thick, c);   // inside, like DrawRing
+}
+
+static void rrect(Rectangle r, float radius, Color c) { rrect_px(r, radius, 0, c); }
+
+static void rrect_lines(Rectangle r, float radius, float thick, Color c) { ui_rrect_lines(r, radius, thick, c); }
 
 void ui_panel(Rectangle r, Color fill, bool border) {
     rrect(r, 8, fill);
@@ -279,15 +449,19 @@ static Color shade(Color c, float k) {
 
 /* ---------------------------------------------------------------- icons */
 
-void ui_icon(int icon, Rectangle r, Color c) {
-    float s = fminf(r.width, r.height);
-    float x = r.x + (r.width - s) / 2, y = r.y + (r.height - s) / 2;
-    float t = fmaxf(1.4f, s * 0.09f);
-#define P(px, py) ((Vector2){ x + (px) * s, y + (py) * s })
-#define L(ax, ay, bx, by) DrawLineEx(P(ax, ay), P(bx, by), t, c)
+// The icon's shapes in an S x S pixel box
+static int icon_shapes(int icon, float S, float dpi, Shape *out) {
+    int n = 0;
+    float t = fmaxf(1.4f * dpi, S * 0.09f);   // stroke width
+#define P(v) ((v) * S)
+#define L(ax, ay, bx, by) out[n++] = (Shape){ SH_SEG, { P(ax), P(ay), P(bx), P(by), t } }
+#define BOX(bx, by, bw, bh, rad, stroke) \
+    out[n++] = (Shape){ SH_RBOX, { P(bx), P(by), P((bx) + (bw)), P((by) + (bh)), (rad) * dpi, (stroke) } }
+#define TRI(ax, ay, bx, by, cx, cy) out[n++] = (Shape){ SH_TRI, { P(ax), P(ay), P(bx), P(by), P(cx), P(cy) } }
+#define ARC(cx, cy, rad, a0, a1) out[n++] = (Shape){ SH_ARC, { P(cx), P(cy), P(rad) - t, P(rad), a0, a1 } }
     switch (icon) {
     case ICON_FOLDER:
-        rrect_lines((Rectangle){ x + 0.1f * s, y + 0.3f * s, 0.8f * s, 0.52f * s }, 2, t, c);
+        BOX(0.1f, 0.3f, 0.8f, 0.52f, 2, t);
         L(0.12f, 0.31f, 0.12f, 0.2f); L(0.11f, 0.2f, 0.42f, 0.2f); L(0.41f, 0.2f, 0.5f, 0.31f);
         break;
     case ICON_PLUS:
@@ -300,14 +474,14 @@ void ui_icon(int icon, Rectangle r, Color c) {
         L(0.2f, 0.52f, 0.42f, 0.73f); L(0.41f, 0.73f, 0.8f, 0.3f);
         break;
     case ICON_PLAY:
-        DrawTriangle(P(0.32f, 0.2f), P(0.32f, 0.8f), P(0.8f, 0.5f), c);
+        TRI(0.32f, 0.2f, 0.32f, 0.8f, 0.8f, 0.5f);
         break;
     case ICON_BACK:
         L(0.8f, 0.5f, 0.22f, 0.5f); L(0.46f, 0.26f, 0.21f, 0.51f); L(0.21f, 0.49f, 0.46f, 0.74f);
         break;
     case ICON_ZOOM_IN:
     case ICON_ZOOM_OUT:
-        DrawRing(P(0.43f, 0.43f), 0.26f * s - t, 0.26f * s, 0, 360, 32, c);
+        ARC(0.43f, 0.43f, 0.26f, 0, 360);
         L(0.62f, 0.62f, 0.84f, 0.84f);
         L(0.31f, 0.43f, 0.55f, 0.43f);
         if (icon == ICON_ZOOM_IN) L(0.43f, 0.31f, 0.43f, 0.55f);
@@ -319,16 +493,16 @@ void ui_icon(int icon, Rectangle r, Color c) {
         L(0.35f, 0.85f, 0.14f, 0.85f); L(0.15f, 0.86f, 0.15f, 0.65f);
         break;
     case ICON_REFRESH:
-        DrawRing(P(0.5f, 0.5f), 0.3f * s - t, 0.3f * s, 30, 300, 32, c);
-        DrawTriangle(P(0.62f, 0.1f), P(0.6f, 0.38f), P(0.86f, 0.24f), c);
+        ARC(0.5f, 0.5f, 0.3f, 30, 300);
+        TRI(0.62f, 0.1f, 0.6f, 0.38f, 0.86f, 0.24f);
         break;
     case ICON_DOC:
-        rrect_lines((Rectangle){ x + 0.22f * s, y + 0.12f * s, 0.56f * s, 0.76f * s }, 2, t, c);
+        BOX(0.22f, 0.12f, 0.56f, 0.76f, 2, t);
         L(0.34f, 0.36f, 0.66f, 0.36f); L(0.34f, 0.5f, 0.66f, 0.5f); L(0.34f, 0.64f, 0.56f, 0.64f);
         break;
     case ICON_LIBRARY:
-        rrect_lines((Rectangle){ x + 0.14f * s, y + 0.18f * s, 0.18f * s, 0.66f * s }, 1, t, c);
-        rrect_lines((Rectangle){ x + 0.4f * s, y + 0.18f * s, 0.18f * s, 0.66f * s }, 1, t, c);
+        BOX(0.14f, 0.18f, 0.18f, 0.66f, 1, t);
+        BOX(0.4f, 0.18f, 0.18f, 0.66f, 1, t);
         L(0.66f, 0.24f, 0.82f, 0.2f); L(0.66f, 0.24f, 0.8f, 0.84f); L(0.82f, 0.2f, 0.92f, 0.8f);
         break;
     case ICON_SPARK: {   // audio waveform
@@ -340,42 +514,66 @@ void ui_icon(int icon, Rectangle r, Color c) {
         break;
     }
     case ICON_STOP:
-        rrect((Rectangle){ x + 0.25f * s, y + 0.25f * s, 0.5f * s, 0.5f * s }, 2, c);
+        BOX(0.25f, 0.25f, 0.5f, 0.5f, 2, 0);
         break;
     case ICON_EXTERNAL:
         L(0.45f, 0.2f, 0.2f, 0.2f); L(0.2f, 0.19f, 0.2f, 0.81f); L(0.19f, 0.8f, 0.81f, 0.8f); L(0.8f, 0.81f, 0.8f, 0.55f);
         L(0.48f, 0.52f, 0.82f, 0.18f); L(0.58f, 0.18f, 0.83f, 0.18f); L(0.82f, 0.17f, 0.82f, 0.42f);
         break;
     case ICON_SLIDES:
-        rrect_lines((Rectangle){ x + 0.12f * s, y + 0.18f * s, 0.76f * s, 0.5f * s }, 2, t, c);
+        BOX(0.12f, 0.18f, 0.76f, 0.5f, 2, t);
         L(0.5f, 0.68f, 0.5f, 0.84f); L(0.34f, 0.84f, 0.66f, 0.84f);
         break;
     case ICON_COPY:
-        rrect_lines((Rectangle){ x + 0.32f * s, y + 0.32f * s, 0.5f * s, 0.52f * s }, 2, t, c);
+        BOX(0.32f, 0.32f, 0.5f, 0.52f, 2, t);
         L(0.2f, 0.66f, 0.2f, 0.18f); L(0.19f, 0.18f, 0.66f, 0.18f);
         break;
     case ICON_SIDEBAR:
-        rrect_lines((Rectangle){ x + 0.12f * s, y + 0.2f * s, 0.76f * s, 0.6f * s }, 2, t, c);
+        BOX(0.12f, 0.2f, 0.76f, 0.6f, 2, t);
         L(0.38f, 0.2f, 0.38f, 0.8f);
         break;
     case ICON_PAUSE:
-        rrect((Rectangle){ x + 0.28f * s, y + 0.2f * s, 0.15f * s, 0.6f * s }, 1, c);
-        rrect((Rectangle){ x + 0.57f * s, y + 0.2f * s, 0.15f * s, 0.6f * s }, 1, c);
+        BOX(0.28f, 0.2f, 0.15f, 0.6f, 1, 0);
+        BOX(0.57f, 0.2f, 0.15f, 0.6f, 1, 0);
         break;
     case ICON_VIDEO:
-        rrect_lines((Rectangle){ x + 0.1f * s, y + 0.26f * s, 0.56f * s, 0.48f * s }, 2, t, c);
-        DrawTriangle(P(0.7f, 0.5f), P(0.9f, 0.68f), P(0.9f, 0.32f), c);
+        BOX(0.1f, 0.26f, 0.56f, 0.48f, 2, t);
+        TRI(0.7f, 0.5f, 0.9f, 0.68f, 0.9f, 0.32f);
         break;
     default:
         break;
     }
+#undef ARC
+#undef TRI
+#undef BOX
 #undef L
 #undef P
+    return n;
+}
+
+void ui_icon(int icon, Rectangle r, Color c) {
+    float s = fminf(r.width, r.height);
+    int S = (int)dev(s);
+    if (S <= 0 || icon == ICON_NONE) return;
+    Texture2D *t = cached_tex(icon, S, 0);
+    if (!t) {
+        Shape sh[16];
+        int n = icon_shapes(icon, (float)S, U.dpi, sh);
+        t = cache_tex(icon, S, 0, rasterize(sh, n, S, S));
+    }
+    blit(*t, 0, 0, S, S, dev(r.x + r.width / 2) - S / 2, dev(r.y + r.height / 2) - S / 2, c);
 }
 
 void ui_spinner(Vector2 center, float radius, Color c) {
+    int R = (int)dev(radius), T = (int)dev(2);
+    Texture2D *t = cached_tex(TEX_SPINNER, R, T);
+    if (!t) {
+        Shape sh = { SH_ARC, { (float)R, (float)R, (float)(R - T), (float)R, 0, 270 } };
+        t = cache_tex(TEX_SPINNER, R, T, rasterize(&sh, 1, 2 * R, 2 * R));
+    }
     float a = fmodf((float)GetTime() * 360.0f, 360.0f);
-    DrawRing(center, radius - 2, radius, a, a + 270, 24, c);
+    DrawTexturePro(*t, (Rectangle){ 0, 0, 2.0f * R, 2.0f * R }, (Rectangle){ center.x, center.y, 2 * R / U.dpi, 2 * R / U.dpi },
+                   (Vector2){ R / U.dpi, R / U.dpi }, a, c);
 }
 
 /* ---------------------------------------------------------------- widgets */

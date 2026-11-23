@@ -78,5 +78,15 @@ bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder);
 void ui_icon(int icon, Rectangle r, Color c);
 void ui_spinner(Vector2 center, float radius, Color c);
 void ui_panel(Rectangle r, Color fill, bool border);
+// Anti-aliased shapes (the window has no MSAA). Radii and thickness in points; `roundness` as
+// raylib's DrawRectangleRounded (fraction of the shorter side). Outlines surround the rectangle,
+// ring strokes lie inside the radius.
+void ui_rrect(Rectangle r, float radius, Color c);
+void ui_rrect_lines(Rectangle r, float radius, float thick, Color c);
+void ui_rounded(Rectangle r, float roundness, Color c);
+void ui_rounded_lines(Rectangle r, float roundness, float thick, Color c);
+void ui_circle(Vector2 center, float radius, Color c);
+void ui_ring(Vector2 center, float radius, float thick, Color c);
+void ui_unload_shapes(void);
 
 #endif

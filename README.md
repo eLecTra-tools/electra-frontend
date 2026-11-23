@@ -28,11 +28,11 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 
 | command | |
 |---|---|
-| `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `job.state`, `tooltip`, ...) |
+| `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, ...) |
 | `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
 | `click <label>`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
-| `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations, a widget, or the electra run |
+| `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `screenshot <png>` | what is on screen |
 | `expect <key> <op> <value>` | assertion (`== != < <= > >= ~`) |
 

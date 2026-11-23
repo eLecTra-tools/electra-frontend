@@ -507,7 +507,7 @@ static void handle_shortcuts(void) {
 
 static void nav_item(Rectangle r, const char *label, int icon, int view) {
     bool active = A.view == view, hover = ui_hover(r);
-    if (active || hover) DrawRectangleRounded(r, 0.25f, 8, active ? T.surface : (Color){ 255, 255, 255, 10 });
+    if (active || hover) ui_rounded(r, 0.25f, active ? T.surface : (Color){ 255, 255, 255, 10 });
     if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
     ui_icon(icon, (Rectangle){ r.x + 12, r.y + (r.height - 16) / 2, 16, 16 }, active ? T.accent : T.muted);
     ui_text_in(active ? F.bold : F.ui, label, (Rectangle){ r.x + 38, r.y, r.width - 70, r.height }, 0, active ? T.text : T.muted);
@@ -519,7 +519,7 @@ static void draw_sidebar(Rectangle r) {
     DrawRectangleRec((Rectangle){ r.x + r.width - 1, r.y, 1, r.height }, T.border);
 
     Rectangle logo = { r.x + 18, r.y + 18, 32, 32 };
-    DrawRectangleRounded(logo, 0.35f, 8, T.accent);
+    ui_rounded(logo, 0.35f, T.accent);
     ui_icon(ICON_SPARK, inset(logo, 7), WHITE);
     ui_text(F.title, "eLecTra", logo.x + 44, logo.y - 1, T.text);
     ui_text(F.small, "Lecture notes studio", logo.x + 44, logo.y + 21, T.muted);
@@ -567,8 +567,8 @@ static void draw_sidebar(Rectangle r) {
         if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
         bool open = cur && !strcmp(app_tab_path(cur), A.lib[i].path) && A.view == VIEW_LIBRARY;
         bool hover = ui_hover(it) && ui_hover(list);
-        if (open) DrawRectangleRounded(it, 0.25f, 8, T.accent_soft);
-        else if (hover) DrawRectangleRounded(it, 0.25f, 8, T.surface);
+        if (open) ui_rounded(it, 0.25f, T.accent_soft);
+        else if (hover) ui_rounded(it, 0.25f, T.surface);
         if (hover) {
             ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
             ui_tooltip(A.lib[i].name);
@@ -593,7 +593,7 @@ static void draw_tabs(Rectangle r) {
         bool active = i == A.active, hover = ui_hover(t);
         if (active || hover) {
             Color c = active ? T.panel : T.sidebar;
-            DrawRectangleRounded(t, 0.3f, 8, c);
+            ui_rounded(t, 0.3f, c);
             DrawRectangleRec((Rectangle){ t.x, t.y + t.height / 2, t.width, t.height / 2 }, c);
         }
         if (active) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, T.accent);
@@ -697,7 +697,7 @@ static void draw_empty_state(Rectangle r) {
     if (!A.sidebar_open && ui_icon_button((Rectangle){ r.x + 10, r.y + 8, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true))
         app_set_sidebar(true);
     float cx = r.x + r.width / 2, cy = r.y + r.height / 2 - 40;
-    DrawCircleV((Vector2){ cx, cy - 20 }, 34, T.surface);
+    ui_circle((Vector2){ cx, cy - 20 }, 34, T.surface);
     ui_icon(ICON_DOC, (Rectangle){ cx - 18, cy - 38, 36, 36 }, T.muted);
     ui_text_in(F.title, "No document open", (Rectangle){ r.x, cy + 26, r.width, 28 }, 1, T.text);
     ui_text_in(F.ui, "Pick a lecture from the library, or drop a PDF or a video anywhere in this window.",
@@ -796,10 +796,10 @@ static void draw_video(Rectangle view, Video *v) {
         }
         float grow = (hover || A.scrubbing) ? 2 : 0;
         Rectangle tr = { track.x, track.y - grow / 2, track.width, track.height + grow };
-        DrawRectangleRounded(tr, 1.0f, 6, (Color){ 255, 255, 255, 60 });
+        ui_rounded(tr, 1.0f, (Color){ 255, 255, 255, 60 });
         float frac = (float)fmin(1, t / dur);
-        DrawRectangleRounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, 6, T.accent);
-        if (hover || A.scrubbing) DrawCircleV((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
+        ui_rounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, T.accent);
+        if (hover || A.scrubbing) ui_circle((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
     }
 }
 
@@ -839,8 +839,8 @@ static float field_label(const char *label, float x, float y) {
 }
 
 static void draw_video_list(Rectangle box) {
-    DrawRectangleRounded(box, 0.06f, 8, T.surface);
-    DrawRectangleRoundedLinesEx(box, 0.06f, 8, 1, T.border);
+    ui_rounded(box, 0.06f, T.surface);
+    ui_rounded_lines(box, 0.06f, 1, T.border);
     if (A.nvideos == 0) {
         ui_text_in(F.ui, "Drop lecture videos here", (Rectangle){ box.x, box.y + box.height / 2 - 20, box.width, 20 }, 1, T.muted);
         ui_text_in(F.small, "or use Add videos below", (Rectangle){ box.x, box.y + box.height / 2 + 2, box.width, 18 }, 1, T.faint);
@@ -859,7 +859,7 @@ static void draw_video_list(Rectangle box) {
         if (it.y + it.height < box.y || it.y > box.y + box.height) continue;
         bool hover = ui_hover(it) && ui_hover(box);
         if (hover) {
-            DrawRectangleRounded(it, 0.3f, 6, T.surface_hi);
+            ui_rounded(it, 0.3f, T.surface_hi);
             ui_tooltip(A.videos[i]);
         }
         ui_icon(ICON_PLAY, (Rectangle){ it.x + 8, it.y + 8, 12, 12 }, T.teal);
@@ -923,7 +923,7 @@ static void draw_form(Rectangle c) {
     char cmd[8192];
     command_preview(cmd, sizeof(cmd));
     Rectangle pv = { x, y, w, 50 };
-    DrawRectangleRounded(pv, 0.15f, 8, T.page_bg);
+    ui_rounded(pv, 0.15f, T.page_bg);
     {
         float lh = F.mono.size + 3, ty = pv.y + 7;
         const char *p = cmd;
@@ -969,7 +969,7 @@ static void draw_card(Rectangle r, RunVideo *v) {
     if (v->status == RV_RUNNING) ui_spinner(ic, 8, T.accent);
     else if (v->status == RV_DONE) ui_icon(ICON_CHECK, (Rectangle){ ic.x - 9, ic.y - 9, 18, 18 }, T.success);
     else if (v->status == RV_FAILED) ui_icon(ICON_X, (Rectangle){ ic.x - 9, ic.y - 9, 18, 18 }, T.danger);
-    else DrawRing(ic, 6, 7.5f, 0, 360, 24, T.faint);
+    else ui_ring(ic, 7.5f, 1.5f, T.faint);
 
     float right = r.x + r.width - 12;
     char pdf[PATH_LEN];
@@ -993,7 +993,7 @@ static void draw_card(Rectangle r, RunVideo *v) {
             float a = 0.55f + 0.45f * sinf((float)GetTime() * 5);
             c = ColorAlpha(T.accent, a);
         }
-        DrawRectangleRounded(sr, 1.0f, 4, c);
+        ui_rounded(sr, 1.0f, c);
         if (ui_hover((Rectangle){ sr.x, r.y, sr.width, r.height })) ui_tooltip(STAGE_NAMES[s]);
     }
 
@@ -1003,8 +1003,8 @@ static void draw_card(Rectangle r, RunVideo *v) {
 }
 
 static void draw_log(Rectangle r) {
-    DrawRectangleRounded(r, 0.02f, 8, T.page_bg);
-    DrawRectangleRoundedLinesEx(r, 0.02f, 8, 1, T.border);
+    ui_rounded(r, 0.02f, T.page_bg);
+    ui_rounded_lines(r, 0.02f, 1, T.border);
     int n = runner_line_count(&A.run);
     float lh = F.mono.size + 4;
     Rectangle in = inset(r, 10);
@@ -1054,7 +1054,7 @@ static void draw_progress(Rectangle c) {
         snprintf(buf, sizeof(buf), "%s  %s", state, clock);
         float tw = ui_measure(F.small, buf).x;
         Rectangle chip = { c.x + c.width - tw - 22, c.y, tw + 22, 24 };
-        DrawRectangleRounded(chip, 1.0f, 8, ColorAlpha(sc, 0.16f));
+        ui_rounded(chip, 1.0f, ColorAlpha(sc, 0.16f));
         ui_text_in(F.small, buf, chip, 1, sc);
     }
     float y = c.y + 34;
@@ -1075,7 +1075,7 @@ static void draw_progress(Rectangle c) {
             }
             float tw = ui_measure(F.small, STAGE_NAMES[s]).x + 24;
             Rectangle chip = { x, box.y + 86, tw, 26 };
-            DrawRectangleRounded(chip, 1.0f, 8, T.surface);
+            ui_rounded(chip, 1.0f, T.surface);
             ui_text_in(F.small, STAGE_NAMES[s], chip, 1, T.text);
             x += tw;
         }
@@ -1181,9 +1181,9 @@ static void draw_toast(void) {
     Rectangle m = A.main_rect;
     float w = fminf(sz.x + 48, m.width - 40);
     Rectangle r = { m.x + (m.width - w) / 2, m.y + m.height - 64, w, 38 };
-    DrawRectangleRounded((Rectangle){ r.x, r.y + 3, r.width, r.height }, 0.5f, 8, ColorAlpha(BLACK, 0.35f * alpha));
-    DrawRectangleRounded(r, 0.5f, 8, ColorAlpha(T.surface_hi, alpha));
-    DrawCircleV((Vector2){ r.x + 18, r.y + r.height / 2 }, 4, ColorAlpha(A.toast_error ? T.danger : T.success, alpha));
+    ui_rounded((Rectangle){ r.x, r.y + 3, r.width, r.height }, 0.5f, ColorAlpha(BLACK, 0.35f * alpha));
+    ui_rounded(r, 0.5f, ColorAlpha(T.surface_hi, alpha));
+    ui_circle((Vector2){ r.x + 18, r.y + r.height / 2 }, 4, ColorAlpha(A.toast_error ? T.danger : T.success, alpha));
     ui_text_in(F.ui, A.toast, (Rectangle){ r.x + 30, r.y, r.width - 42, r.height }, 0, ColorAlpha(T.text, alpha));
 }
 
@@ -1253,7 +1253,7 @@ int main(int argc, char **argv) {
     }
 
     SetTraceLogLevel(getenv("ELECTRA_GUI_DEBUG") ? LOG_INFO : LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT);
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
     InitWindow(1320, 840, "eLecTra");
     SetWindowMinSize(980, 720);
     plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
@@ -1311,6 +1311,7 @@ int main(int argc, char **argv) {
         handle_shortcuts();
         for (int i = 0; i < A.ntabs; i++) {
             if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
+            else if (i != A.active) pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
         }
 
         // sidebar slide animation
@@ -1356,6 +1357,7 @@ int main(int argc, char **argv) {
     pdf_shutdown();
     video_audio_shutdown();
     ui_unload_fonts();
+    ui_unload_shapes();
     CloseWindow();
     return cmd_exit_code();
 }

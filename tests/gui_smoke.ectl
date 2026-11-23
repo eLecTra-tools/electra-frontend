@@ -32,6 +32,11 @@ expect active.zoom > 2.3
 expect active.scroll_x > 100
 wait 600
 expect tooltip ~ "Play recording"
+# pages are drawn as tiles of the visible area: memory follows the window, not the zoom
+zoom 600
+idle
+expect active.busy == false
+expect active.tex_mb < 80
 zoom fit
 key pagedown
 idle

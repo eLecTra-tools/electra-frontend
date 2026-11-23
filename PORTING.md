@@ -18,7 +18,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Trackpad scrolling, rubber band, pinch | ✅ | ⚠️ | ⚠️ |
 | Title bar styling | ✅ | ❌ | ❌ |
 | Fonts | ✅ | ⚠️ | ❌ |
-| Threads (decoder, page renderer) | ✅ | ❔ | ❌ |
+| Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
 | Paths, config dir | ✅ | ❔ | ❌ |
 | Tests and fixtures | ✅ | ❔ | ❌ |
 
@@ -84,8 +84,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - `~` is expanded with `$HOME`.
 
 ### Threads — `src/vdec.c`, `src/video.c`, `src/pdfview.c`, `src/platform.c`
-- pthreads: mutexes, condition variables, `pthread_create` and `pthread_join`. MuPDF locking is also
-  implemented with pthread mutexes. Portable to Linux. Windows needs winpthreads (MinGW), C11
+- pthreads: mutexes (including `pthread_mutex_trylock`), condition variables, `pthread_create` and
+  `pthread_join`. Each open PDF has a pool of 4 rasterizer threads (`NWORKERS` in `pdfview.c`). MuPDF
+  locking is also implemented with pthread mutexes. Portable to Linux. Windows needs winpthreads (MinGW), C11
   `<threads.h>`, or a small wrapper over SRW locks and condition variables.
 - Tests use `usleep` and `<stdatomic.h>`.
 
