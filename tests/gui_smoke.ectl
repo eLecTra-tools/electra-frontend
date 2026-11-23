@@ -79,6 +79,24 @@ expect active.playing == false
 key space
 expect active.playing == true
 pause
+# playback speed: the menu, < and > as typed, and a clock that runs faster (pitch is unit-tested)
+expect active.speed == 1
+click "Playback speed"
+click "2×"
+expect active.speed == 2
+seek 1
+play
+wait 1000
+pause
+expect active.time >= 2.4
+expect active.time <= 3.6
+type ">"
+expect active.speed == 3
+type "<"
+type "<"
+expect active.speed == 1.5
+speed 1
+expect active.speed == 1
 
 # ---- minimal (Preview-like) mode
 sidebar hide

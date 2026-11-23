@@ -20,7 +20,7 @@ UNAME_S := $(shell uname -s)
 
 WARN    := -Wall -Wextra -Wno-unused-parameter
 CFLAGS  += -std=gnu11 -O2 $(WARN) -MMD -MP
-FFLIBS  := -lavformat -lavcodec -lavutil -lswscale -lswresample
+FFLIBS  := -lavformat -lavfilter -lavcodec -lavutil -lswscale -lswresample
 
 ifeq ($(UNAME_S),Darwin)
     BREW     := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)

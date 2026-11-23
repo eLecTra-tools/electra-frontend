@@ -17,6 +17,7 @@ struct Video {
     Texture2D tex;
     unsigned char *rgba;
     double clock, last_t, duration;
+    double speed;            // playback rate (the audio keeps its pitch)
     bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
     bool has_frame;
     // ---- shared with the audio callback, protected by audio_lock
@@ -72,6 +73,7 @@ Video *video_open(const char *path, char *err, int errlen) {
     if (dot && dot != v->title) *dot = '\0';
     v->duration = vdec_duration(dec);
     v->volume = 1.0f;
+    v->speed = 1;
     v->need_frame = true;
     v->last_t = GetTime();
 
@@ -107,7 +109,7 @@ void video_update(Video *v) {
     // The clock runs on wall time and follows the audio device, so a starved
     // audio buffer can never freeze video presentation.
     if (playing && !v->need_frame) {
-        v->clock += dt;
+        v->clock += dt * v->speed;
         double ac;
         if (audible && vdec_audio_clock(v->dec, &ac)) {
             double drift = ac - v->clock;
@@ -180,6 +182,13 @@ void video_seek(Video *v, double t) {
     vdec_seek(v->dec, t);
     v->clock = t;
     v->need_frame = true;
+}
+
+double video_speed(const Video *v) { return v->speed; }
+
+void video_set_speed(Video *v, double speed) {
+    v->speed = speed < 0.5 ? 0.5 : (speed > 4 ? 4 : speed);
+    vdec_set_speed(v->dec, v->speed);
 }
 
 float video_volume(const Video *v) {

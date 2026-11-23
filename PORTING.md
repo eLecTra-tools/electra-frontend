@@ -129,7 +129,7 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   macOS ("Cmd+\", "Cmd+["), and Super is reserved by most Linux desktops: show "Ctrl" off macOS.
 
 ### Video playback — `src/vdec.c`, `src/video.c`
-- FFmpeg and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
+- FFmpeg (including libavfilter's `atempo` for playback speed) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
   (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
 
 ### Tests — `tests/`, `Makefile`

@@ -53,6 +53,8 @@ typedef struct {
     // video player chrome
     double last_activity;
     bool scrubbing;
+    bool speed_menu;         // playback speed menu open
+    double video_speed;      // last chosen playback speed; videos open at it
     double scrub_time;
 
     char toast[512];
@@ -75,6 +77,7 @@ const char *app_tab_path(const Tab *t);
 void app_set_library(const char *path);
 void app_scan_library(void);
 void app_save_settings(void);
+void app_set_video_speed(Video *v, double speed);   // also the speed new videos open at
 bool app_open(const char *path, int page, double seconds, bool remember);   // PDF or video
 void app_close_tab(int i);
 void app_go_back(void);

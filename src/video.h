@@ -30,6 +30,8 @@ bool video_has_audio(const Video *v);
 void video_play(Video *v);
 void video_pause(Video *v);
 void video_seek(Video *v, double t);
+double video_speed(const Video *v);
+void video_set_speed(Video *v, double speed);   // 0.5..4; audio is time-stretched, not pitched up
 float video_volume(const Video *v);
 void video_set_volume(Video *v, float volume);
 

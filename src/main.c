@@ -109,14 +109,15 @@ void app_save_settings(void) {
     if (!f) return;
     fprintf(f, "# eLecTra GUI settings\n");
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
-    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\n",
-            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open);
+    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\nvideo_speed=%g\n",
+            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open, A.video_speed);
     fclose(f);
 }
 
 static void load_settings(void) {
     snprintf(A.electra, sizeof(A.electra), "electra");
     A.sidebar_open = true;
+    A.video_speed = 1;
     char path[PATH_LEN], line[PATH_LEN + 64];
     config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "r");
@@ -137,6 +138,7 @@ static void load_settings(void) {
             else if (!strcmp(k, "skip_latex")) A.opt_skip_latex = atoi(v);
             else if (!strcmp(k, "sequential")) A.opt_sequential = atoi(v);
             else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
+            else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
         }
         fclose(f);
     }
@@ -242,7 +244,7 @@ bool app_open(const char *path, int page, double seconds, bool remember) {
         }
         char err[512];
         Tab t = { .kind = is_video ? TAB_VIDEO : TAB_PDF };
-        if (is_video) t.video = video_open(path, err, sizeof(err));
+        if (is_video && (t.video = video_open(path, err, sizeof(err)))) video_set_speed(t.video, A.video_speed);
         else t.pdf = pdf_open(path, err, sizeof(err));
         if (!t.video && !t.pdf) {
             char msg[1024];
@@ -476,6 +478,29 @@ static void handle_drops(void) {
     UnloadDroppedFiles(files);
 }
 
+/* ---------------------------------------------------------------- playback speed */
+
+static const double SPEEDS[] = { 1, 1.25, 1.5, 2, 3 };
+#define NSPEEDS ((int)(sizeof(SPEEDS) / sizeof(SPEEDS[0])))
+
+static void speed_label(double speed, char *out, int outlen) { snprintf(out, outlen, "%g\u00D7", speed); }   // "1.5×"
+
+void app_set_video_speed(Video *v, double speed) {
+    video_set_speed(v, speed);
+    A.video_speed = video_speed(v);   // videos opened later start at the same speed
+}
+
+// One step faster (dir > 0) or slower through SPEEDS
+static void step_speed(Video *v, int dir) {
+    int i = 0;
+    while (i + 1 < NSPEEDS && SPEEDS[i] < video_speed(v) - 0.01) i++;
+    i = i + dir < 0 ? 0 : (i + dir >= NSPEEDS ? NSPEEDS - 1 : i + dir);
+    app_set_video_speed(v, SPEEDS[i]);
+    char label[16];
+    speed_label(SPEEDS[i], label, sizeof(label));
+    toast(false, "Speed %s", label);
+}
+
 static void handle_shortcuts(void) {
     bool text = ui_text_focused();
     Tab *t = app_active_tab();
@@ -489,6 +514,12 @@ static void handle_shortcuts(void) {
             if (inp_key_pressed(KEY_RIGHT) || inp_key_pressed(KEY_L)) video_seek(v, video_time(v) + step);
             if (inp_key_pressed(KEY_UP)) video_set_volume(v, video_volume(v) + 0.1f);
             if (inp_key_pressed(KEY_DOWN)) video_set_volume(v, video_volume(v) - 0.1f);
+            // < and > as typed (they sit on different keys depending on the keyboard layout)
+            for (int c; (c = inp_char());) {
+                if (c == '>') step_speed(v, 1);
+                if (c == '<') step_speed(v, -1);
+            }
+            if (inp_key_pressed(KEY_ESCAPE)) A.speed_menu = false;
         }
     }
     if (text || !inp_mod()) return;
@@ -742,14 +773,23 @@ static void draw_video(Rectangle view, Video *v) {
     if ((over && (delta.x != 0 || delta.y != 0)) || inp_pressed(MOUSE_BUTTON_LEFT)) A.last_activity = GetTime();
 
     Rectangle bar = { view.x, view.y + view.height - CONTROLS_H, view.width, CONTROLS_H };
-    bool show = !video_playing(v) || A.scrubbing || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
+    float cy = bar.y + bar.height - 36;
+    Rectangle speed_btn = { bar.x + bar.width - 190, cy, 58, 30 };
+    Rectangle menu = { speed_btn.x + speed_btn.width / 2 - 40, speed_btn.y - 10 - NSPEEDS * 28 - 8, 80, NSPEEDS * 28 + 8 };
+    // a click outside the open speed menu only closes it
+    bool dismissed = false;
+    if (A.speed_menu && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(menu) && !ui_hover(speed_btn)) {
+        A.speed_menu = false;
+        dismissed = true;
+    }
+    bool show = !video_playing(v) || A.scrubbing || A.speed_menu || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
     if (!show && over) hide_cursor = true;   // like a video player: the pointer fades with the controls
 
     if (video_seeking(v)) ui_spinner((Vector2){ view.x + view.width / 2, view.y + view.height / 2 }, 18, T.text);
 
     // clicking the picture toggles playback
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
-    if (ui_clicked(pic, "video:toggle")) {
+    if (!dismissed && !A.speed_menu && ui_clicked(pic, "video:toggle")) {
         video_playing(v) ? video_pause(v) : video_play(v);
         A.last_activity = GetTime();
     }
@@ -757,7 +797,6 @@ static void draw_video(Rectangle view, Video *v) {
 
     DrawRectangleGradientV((int)bar.x, (int)bar.y - 30, (int)bar.width, (int)bar.height + 30, BLANK, (Color){ 0, 0, 0, 200 });
     bool playing = video_playing(v);
-    float cy = bar.y + bar.height - 36;
     if (ui_icon_button((Rectangle){ bar.x + 14, cy, 30, 30 }, playing ? ICON_PAUSE : ICON_PLAY, playing ? "Pause (Space)" : "Play (Space)", true))
         playing ? video_pause(v) : video_play(v);
 
@@ -767,6 +806,17 @@ static void draw_video(Rectangle view, Video *v) {
     fmt_clock(dur, tot, sizeof(tot));
     snprintf(label, sizeof(label), "%s / %s", cur, tot);
     ui_text_in(F.ui, label, (Rectangle){ bar.x + 54, cy, 160, 30 }, 0, WHITE);
+
+    char speed[16];
+    speed_label(video_speed(v), speed, sizeof(speed));
+    bool over_speed = ui_hover(speed_btn);
+    if (over_speed || A.speed_menu) ui_rounded(speed_btn, 0.3f, (Color){ 255, 255, 255, A.speed_menu ? 46 : 26 });
+    ui_text_in(F.bold, speed, speed_btn, 1, WHITE);
+    if (over_speed) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        ui_tooltip("Playback speed (< and >)");
+    }
+    if (ui_clicked(speed_btn, "Playback speed")) A.speed_menu = !A.speed_menu;
 
     char vol[32];
     snprintf(vol, sizeof(vol), "Volume %d%%", (int)roundf(video_volume(v) * 100));
@@ -800,6 +850,25 @@ static void draw_video(Rectangle view, Video *v) {
         float frac = (float)fmin(1, t / dur);
         ui_rounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, T.accent);
         if (hover || A.scrubbing) ui_circle((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
+    }
+
+    if (A.speed_menu) {
+        ui_panel(menu, T.surface_hi, true);
+        for (int i = 0; i < NSPEEDS; i++) {
+            Rectangle it = { menu.x + 4, menu.y + 4 + i * 28, menu.width - 8, 28 };
+            bool current = fabs(video_speed(v) - SPEEDS[i]) < 0.01;
+            char label[16];
+            speed_label(SPEEDS[i], label, sizeof(label));
+            if (current) ui_rounded(it, 0.3f, T.accent_soft);
+            else if (ui_hover(it)) ui_rounded(it, 0.3f, T.surface);
+            if (current) ui_icon(ICON_CHECK, (Rectangle){ it.x + 6, it.y + 7, 14, 14 }, T.accent);
+            ui_text_in(current ? F.bold : F.ui, label, (Rectangle){ it.x + 26, it.y, it.width - 30, it.height }, 0, current ? T.text : T.muted);
+            if (ui_hover(it)) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            if (ui_clicked(it, label)) {
+                app_set_video_speed(v, SPEEDS[i]);
+                A.speed_menu = false;
+            }
+        }
     }
 }
 

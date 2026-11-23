@@ -32,6 +32,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, ...) |
 | `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
 | `click <label>`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code |
+| `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `screenshot <png>` | what is on screen |

@@ -109,6 +109,8 @@ static void tab_json(SB *sb, int i) {
                   video_playing(v) ? "true" : "false", video_seeking(v) ? "true" : "false",
                   video_has_audio(v) ? "true" : "false", video_width(v), video_height(v));
         sb_json_num(sb, video_volume(v));
+        sb_puts(sb, ",\"speed\":");
+        sb_json_num(sb, video_speed(v));
     }
     sb_puts(sb, "}");
 }
@@ -252,6 +254,7 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "playing")) return OUT("%s", video_playing(t->video) ? "true" : "false");
             if (!strcmp(k, "seeking")) return OUT("%s", video_seeking(t->video) ? "true" : "false");
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
+            if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
         }
         return OUT("%s", "");
     }
@@ -723,6 +726,17 @@ static int c_volume(SB *out) {
     return C_OK;
 }
 
+static int c_speed(SB *out) {
+    Video *v = active_video();
+    double speed;
+    if (!v) return fail(out, "the active tab is not a video");
+    if (!parse_double(arg(1), &speed) || speed < 0.5 || speed > 4) return fail(out, "usage: speed <0.5..4>");
+    app_set_video_speed(v, speed);
+    sb_puts(out, ",\"speed\":");
+    sb_json_num(out, video_speed(v));
+    return C_OK;
+}
+
 static int c_set(SB *out) {
     if (P.argc != 3) return fail(out, "usage: set course|slides|output|electra <value>");
     const char *f = arg(1), *v = arg(2);
@@ -920,6 +934,7 @@ static const struct {
     { "pause", c_pause, "pause" },
     { "seek", c_seek, "seek <seconds|MM:SS|+N|-N>" },
     { "volume", c_volume, "volume <0..1>" },
+    { "speed", c_speed, "speed <0.5..4>   playback rate of the active video (pitch is kept)" },
     { "set", c_set, "set course|slides|output|electra <value>" },
     { "option", c_option, "option force|force-latex|skip-latex|sequential on|off" },
     { "add-video", c_add_video, "add-video <path>..." },
@@ -938,7 +953,7 @@ static const struct {
 };
 
 static const char *SETTLE[] = { "view", "library", "refresh", "open", "tab", "close", "back", "zoom", "set",
-                                "option", "add-video", "clear-videos", "start", "cancel", "play", "pause", "volume", NULL };
+                                "option", "add-video", "clear-videos", "start", "cancel", "play", "pause", "volume", "speed", NULL };
 
 static int c_help(SB *out) {
     sb_puts(out, ",\"commands\":[");

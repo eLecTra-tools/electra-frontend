@@ -2,6 +2,9 @@
 #include "vdec.h"
 
 #include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libswresample/swresample.h>
@@ -15,7 +18,8 @@
 #include <string.h>
 
 #define VQ 5                 // decoded frames buffered ahead of the playhead
-#define AUDIO_SECONDS 2      // audio ring capacity
+#define AUDIO_SECONDS 4      // audio ring capacity (at 3x speed this lasts 1.3 s)
+#define STRETCH_CHUNK 1024   // samples fed to the tempo filter at a time
 #define MAX_SIDE 1920        // larger videos are scaled down to this width
 #define MAX_PENDING 1024     // demuxed video packets waiting for queue space (~40 s at 25 fps)
 
@@ -45,6 +49,19 @@ struct VDec {
     float *ring;
     int ring_cap, ring_head, ring_count;
     double ring_end;         // pts just after the last buffered sample
+    double speed;            // playback rate set by the consumer
+    bool stretch_reset;      // buffered audio was dropped (seek): restart the tempo filter
+    double stretch_lag;      // media seconds taken from the ring but not played yet
+
+    // Tempo filter (FFmpeg's atempo: faster without raising the pitch), used only by the thread
+    // reading audio, from the first time the speed is not 1
+    AVFilterGraph *graph;
+    AVFilterContext *src, *tempo, *sink;
+    AVFrame *st_frame;
+    double st_speed;         // tempo the filter runs at
+    float *st_buf;           // filtered samples not handed out yet
+    int st_cap, st_len, st_pos;
+    double st_in, st_out;    // media samples fed in / played out since the filter started
 
     float *conv;             // resampler output, decoder thread only
     int conv_cap;
@@ -260,6 +277,7 @@ VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) {
     if (!d) return NULL;
     d->vidx = d->aidx = -1;
     d->rate = audio_rate > 0 ? audio_rate : 48000;
+    d->speed = d->st_speed = 1;
     pthread_mutex_init(&d->lock, NULL);
     pthread_cond_init(&d->wake, NULL);
     const char *why = NULL;
@@ -331,6 +349,9 @@ void vdec_close(VDec *d) {
     for (int i = 0; i < VQ; i++) free(d->frames[i]);
     free(d->ring);
     free(d->conv);
+    avfilter_graph_free(&d->graph);
+    av_frame_free(&d->st_frame);
+    free(d->st_buf);
     pthread_cond_destroy(&d->wake);
     pthread_mutex_destroy(&d->lock);
     free(d);
@@ -365,7 +386,7 @@ bool vdec_take_frame(VDec *d, double clock, bool force, unsigned char *rgba, dou
     return take >= 0;
 }
 
-int vdec_read_audio(VDec *d, float *out, int frames) {
+static int ring_read(VDec *d, float *out, int frames) {
     pthread_mutex_lock(&d->lock);
     int n = frames < d->ring_count ? frames : d->ring_count;
     if (n > 0) {
@@ -378,6 +399,119 @@ int vdec_read_audio(VDec *d, float *out, int frames) {
     }
     pthread_mutex_unlock(&d->lock);
     return n;
+}
+
+static void stretch_free(VDec *d) {
+    avfilter_graph_free(&d->graph);
+    d->src = d->tempo = d->sink = NULL;
+    d->st_len = d->st_pos = 0;
+    d->st_in = d->st_out = 0;
+}
+
+// abuffer -> atempo -> aformat (back to interleaved float stereo) -> abuffersink
+static bool stretch_build(VDec *d, double speed) {
+    stretch_free(d);
+    if (!d->st_frame && !(d->st_frame = av_frame_alloc())) return false;
+    d->graph = avfilter_graph_alloc();
+    if (!d->graph) return false;
+    char args[128], tempo[32];
+    snprintf(args, sizeof(args), "sample_rate=%d:sample_fmt=flt:channel_layout=stereo:time_base=1/%d", d->rate, d->rate);
+    snprintf(tempo, sizeof(tempo), "tempo=%.4f", speed);
+    AVFilterContext *fmt = NULL;
+    bool ok = avfilter_graph_create_filter(&d->src, avfilter_get_by_name("abuffer"), "in", args, NULL, d->graph) >= 0 &&
+              avfilter_graph_create_filter(&d->tempo, avfilter_get_by_name("atempo"), "tempo", tempo, NULL, d->graph) >= 0 &&
+              avfilter_graph_create_filter(&fmt, avfilter_get_by_name("aformat"), "fmt", "sample_fmts=flt:channel_layouts=stereo",
+                                           NULL, d->graph) >= 0 &&
+              avfilter_graph_create_filter(&d->sink, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, d->graph) >= 0 &&
+              avfilter_link(d->src, 0, d->tempo, 0) >= 0 && avfilter_link(d->tempo, 0, fmt, 0) >= 0 &&
+              avfilter_link(fmt, 0, d->sink, 0) >= 0 && avfilter_graph_config(d->graph, NULL) >= 0;
+    if (!ok) stretch_free(d);
+    d->st_speed = speed;
+    return ok;
+}
+
+// Fills out from the tempo filter, feeding it from the ring as needed; returns frames written
+static int stretch_read(VDec *d, float *out, int frames) {
+    int got = 0;
+    while (got < frames) {
+        if (d->st_pos < d->st_len) {
+            int n = d->st_len - d->st_pos < frames - got ? d->st_len - d->st_pos : frames - got;
+            memcpy(out + (size_t)got * 2, d->st_buf + (size_t)d->st_pos * 2, (size_t)n * 2 * sizeof(float));
+            d->st_pos += n;
+            got += n;
+            continue;
+        }
+        AVFrame *f = d->st_frame;
+        int r = av_buffersink_get_frame(d->sink, f);
+        if (r >= 0) {
+            if (f->nb_samples > d->st_cap) {
+                float *grown = realloc(d->st_buf, (size_t)f->nb_samples * 2 * sizeof(float));
+                if (!grown) {
+                    av_frame_unref(f);
+                    break;
+                }
+                d->st_buf = grown;
+                d->st_cap = f->nb_samples;
+            }
+            memcpy(d->st_buf, f->data[0], (size_t)f->nb_samples * 2 * sizeof(float));
+            d->st_len = f->nb_samples;
+            d->st_pos = 0;
+            av_frame_unref(f);
+            continue;
+        }
+        if (r != AVERROR(EAGAIN)) break;
+        // the filter wants more input
+        f->nb_samples = STRETCH_CHUNK;
+        f->format = AV_SAMPLE_FMT_FLT;
+        f->sample_rate = d->rate;
+        av_channel_layout_default(&f->ch_layout, 2);
+        if (av_frame_get_buffer(f, 0) < 0) break;
+        int n = ring_read(d, (float *)f->data[0], STRETCH_CHUNK);
+        if (n == 0) {
+            av_frame_unref(f);
+            break;   // underrun: the decoder is behind
+        }
+        f->nb_samples = n;
+        f->pts = (int64_t)d->st_in;
+        d->st_in += n;
+        if (av_buffersrc_add_frame(d->src, f) < 0) {
+            av_frame_unref(f);
+            break;
+        }
+    }
+    return got;
+}
+
+int vdec_read_audio(VDec *d, float *out, int frames) {
+    pthread_mutex_lock(&d->lock);
+    double speed = d->speed;
+    bool reset = d->stretch_reset;
+    d->stretch_reset = false;
+    pthread_mutex_unlock(&d->lock);
+
+    if (reset) stretch_free(d);
+    if (speed != d->st_speed || (reset && speed != 1)) {
+        // change the tempo of the running filter (no gap); start one the first time
+        char arg[32];
+        snprintf(arg, sizeof(arg), "%.4f", speed);
+        bool changed = d->graph && avfilter_graph_send_command(d->graph, "tempo", "tempo", arg, NULL, 0, 0) >= 0;
+        if (!changed && speed != 1) stretch_build(d, speed);
+        d->st_speed = speed;
+    }
+    if (!d->graph) return ring_read(d, out, frames);   // normal speed: straight from the ring
+
+    int got = stretch_read(d, out, frames);
+    d->st_out += got * d->st_speed;
+    pthread_mutex_lock(&d->lock);
+    d->stretch_lag = d->stretch_reset ? 0 : fmax(0, (d->st_in - d->st_out) / d->rate);
+    pthread_mutex_unlock(&d->lock);
+    return got;
+}
+
+void vdec_set_speed(VDec *d, double speed) {
+    pthread_mutex_lock(&d->lock);
+    d->speed = speed;
+    pthread_mutex_unlock(&d->lock);
 }
 
 void vdec_skip_audio(VDec *d, double until) {
@@ -396,7 +530,7 @@ void vdec_skip_audio(VDec *d, double until) {
 bool vdec_audio_clock(VDec *d, double *t) {
     pthread_mutex_lock(&d->lock);
     bool ok = d->ring_count > 0;
-    if (ok) *t = d->ring_end - (double)d->ring_count / d->rate;
+    if (ok) *t = d->ring_end - (double)d->ring_count / d->rate - d->stretch_lag;
     pthread_mutex_unlock(&d->lock);
     return ok;
 }
@@ -411,6 +545,8 @@ void vdec_seek(VDec *d, double t) {
     d->vq_count = 0;
     d->ring_count = 0;
     d->ring_end = t;
+    d->stretch_reset = true;
+    d->stretch_lag = 0;
     d->eof = false;
     pthread_cond_broadcast(&d->wake);
     pthread_mutex_unlock(&d->lock);

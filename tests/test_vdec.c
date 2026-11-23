@@ -128,6 +128,61 @@ static void test_audio_master(const char *path) {
     free(rgba);
 }
 
+// Reads `frames` of output audio as the device would, waiting for the decoder when it runs dry
+static int read_out(VDec *d, float *buf, int frames) {
+    int got = 0;
+    for (int tries = 0; got < frames && tries < 2000; tries++) {
+        int n = vdec_read_audio(d, buf + (size_t)got * 2, frames - got > 960 ? 960 : frames - got);
+        got += n;
+        if (n == 0) usleep(1000);
+    }
+    return got;
+}
+
+// Upward zero crossings of the left channel per second of output
+static double tone_hz(const float *buf, int frames, int rate) {
+    int ups = 0;
+    for (int i = 1; i < frames; i++) if (buf[(i - 1) * 2] < 0 && buf[i * 2] >= 0) ups++;
+    return ups * (double)rate / frames;
+}
+
+// Faster playback: media time advances `speed` times faster than the output, the 440 Hz tone of the
+// test file stays at 440 Hz (resampling alone would raise it), and changing speed mid-play is seamless
+static void test_speed(const char *path) {
+    const double speeds[] = { 1.5, 2, 3 };
+    const int rate = 48000, out = rate / 2;   // half a second of output per measurement
+    float *buf = malloc(sizeof(float) * 2 * out);
+    for (int k = 0; k < 3; k++) {
+        char err[256];
+        VDec *d = vdec_open(path, rate, err, sizeof(err));
+        CHECK(d != NULL);
+        if (!d) break;
+        double sp = speeds[k], c0, c1;
+        vdec_set_speed(d, sp);
+        read_out(d, buf, rate / 10);   // let the filter fill up
+        bool ok0 = vdec_audio_clock(d, &c0);
+        int got = read_out(d, buf, out);
+        bool ok1 = vdec_audio_clock(d, &c1);
+        CHECK(ok0 && ok1 && got == out);
+        double advanced = c1 - c0, want = (double)out / rate * sp, hz = tone_hz(buf, got, rate);
+        CHECK(fabs(advanced - want) < want * 0.1);
+        CHECK(fabs(hz - 440) < 440 * 0.05);
+        if (fabs(advanced - want) >= want * 0.1 || fabs(hz - 440) >= 22)
+            printf("  %.2fx: media advanced %.3f s (want %.3f), tone %.1f Hz\n", sp, advanced, want, hz);
+
+        // back to normal speed while playing: still 440 Hz, media now at the output rate
+        vdec_set_speed(d, 1);
+        read_out(d, buf, rate / 10);
+        vdec_audio_clock(d, &c0);
+        got = read_out(d, buf, out / 2);
+        vdec_audio_clock(d, &c1);
+        CHECK(got == out / 2 && fabs((c1 - c0) - 0.25) < 0.04);
+        CHECK(fabs(tone_hz(buf, got, rate) - 440) < 22);
+        vdec_close(d);
+    }
+    free(buf);
+}
+
 // Closing while the decoder thread is blocked on full buffers must not hang
 static void test_close_while_blocked(const char *path) {
     char err[256];
@@ -159,6 +214,7 @@ int main(int argc, char **argv) {
         test_audio_master(argv[i]);
         test_close_while_blocked(argv[i]);
     }
+    test_speed(argv[1]);
     printf(failures ? "vdec: %d check(s) failed\n" : "vdec: all checks passed\n", failures);
     return failures != 0;
 }
