@@ -1,0 +1,235 @@
+// web_mac.m - The hidden browser of web.h on macOS: a WKWebView in a window shown only for sign-in
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+#include "web.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define SETTLE 1.2   // seconds a page must stay put before it counts as where the browser stopped
+
+static double now_s(void) { return [NSDate timeIntervalSinceReferenceDate]; }
+
+@interface ElectraWeb : NSObject <WKNavigationDelegate, WKUIDelegate, NSWindowDelegate>
+@property(strong) WKWebView *view;
+@property(strong) NSWindow *window;
+@property(strong) NSTimer *timer;
+@property(copy) NSString *want, *js, *arg;
+@property WebState state;
+@property char *result;
+@property double deadline, timeout, settledAt;
+@property BOOL scripting, shown, maySignIn;
+@end
+
+@implementation ElectraWeb
+
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];   // cookies kept between runs
+    cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;   // no sound from players
+    cfg.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";   // sites expect Safari, not "a web view"
+    NSRect frame = NSMakeRect(0, 0, 560, 760);
+    _view = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    _view.navigationDelegate = self;
+    _view.UIDelegate = self;
+    _window = [[NSWindow alloc] initWithContentRect:frame
+                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                                            backing:NSBackingStoreBuffered
+                                              defer:NO];
+    _window.title = @"eLecTra – Sign in";
+    _window.releasedWhenClosed = NO;
+    _window.delegate = self;
+    _window.contentView = _view;
+    _state = WEB_IDLE;
+    return self;
+}
+
+- (void)finish:(WebState)st message:(NSString *)msg {
+    if (self.state != WEB_BUSY) return;
+    if (st != WEB_DONE) [self.view stopLoading];
+    [self.timer invalidate];
+    self.timer = nil;
+    self.scripting = NO;
+    [self hideWindow];
+    free(self.result);
+    self.result = strdup(msg ? msg.UTF8String : "");
+    self.state = st;
+}
+
+// ---- the sign-in window
+
+- (void)showWindow {
+    if (self.shown) return;
+    self.shown = YES;
+    [self.window center];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)hideWindow {
+    if (!self.shown) return;
+    self.shown = NO;
+    [self.window orderOut:nil];
+    for (NSWindow *w in NSApp.windows) {   // back to the app's own window
+        if (w != self.window && w.visible) {
+            [w makeKeyAndOrderFront:nil];
+            break;
+        }
+    }
+    self.deadline = now_s() + self.timeout;   // the user's time doesn't count
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [self finish:WEB_FAILED message:@"Sign-in cancelled"];
+    [self.window orderOut:nil];
+    self.shown = NO;
+    return NO;
+}
+
+// ---- progress
+
+- (BOOL)atWantedPage {
+    NSString *url = self.view.URL.absoluteString;
+    return url && [url rangeOfString:self.want].location != NSNotFound;
+}
+
+// Where users type credentials: Polimi's login, Webex's e-mail step, SPID and CIE providers
+static BOOL is_login_page(NSURL *url) {
+    NSString *s = [NSString stringWithFormat:@"%@%@", url.host ?: @"", url.path ?: @""].lowercaseString;
+    for (NSString *k in @[ @"aunicalogin", @"idbroker", @"/idb/", @"login", @"auth", @"idp", @"sso", @"spid", @"cie", @"saml" ])
+        if ([s rangeOfString:k].location != NSNotFound) return YES;
+    return NO;
+}
+
+- (void)runScript {
+    if (self.scripting) return;
+    self.scripting = YES;
+    [self hideWindow];
+    [self.view callAsyncJavaScript:self.js
+                         arguments:@{ @"arg" : self.arg ?: @"" }
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:^(id value, NSError *error) {
+                     if (error) {
+                         NSString *m = error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.localizedDescription;
+                         [self finish:WEB_FAILED message:m];
+                     } else {
+                         [self finish:WEB_DONE message:[value isKindOfClass:NSString.class] ? value : (value ? [value description] : @"")];
+                     }
+                 }];
+}
+
+- (void)tick:(NSTimer *)t {
+    if (self.state != WEB_BUSY || self.scripting) return;
+    if (!self.view.loading && [self atWantedPage]) {
+        [self runScript];
+        return;
+    }
+    if (self.shown) return;   // the user is signing in: no time limit
+    double now = now_s();
+    if (!self.view.loading && self.settledAt > 0 && now - self.settledAt > SETTLE) {
+        if (is_login_page(self.view.URL)) {
+            if (!self.maySignIn) [self finish:WEB_SIGN_IN message:@"Sign-in needed"];
+            else [self showWindow];
+            return;
+        }
+    }
+    if (now > self.deadline) {
+        NSString *host = self.view.URL.host ?: @"the site";
+        [self finish:WEB_FAILED message:[NSString stringWithFormat:@"%@ did not answer in time", host]];
+    }
+}
+
+- (void)start:(NSString *)url {
+    self.state = WEB_BUSY;
+    self.scripting = NO;
+    self.settledAt = 0;
+    self.deadline = now_s() + self.timeout;
+    self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
+    if (url) [self.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
+    else self.settledAt = now_s();
+}
+
+// ---- WKNavigationDelegate / WKUIDelegate
+
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation { self.settledAt = 0; }
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    self.settledAt = now_s();
+    if (self.state == WEB_BUSY && !self.scripting && [self atWantedPage]) [self runScript];
+}
+
+- (void)failed:(NSError *)error {
+    if (self.state != WEB_BUSY || self.scripting) return;
+    if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;   // a redirect replaced it
+    if ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102) return;   // frame load interrupted (downloads)
+    if (self.shown) return;   // the user sees the page and can retry
+    [self finish:WEB_FAILED message:error.localizedDescription];
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self failed:error]; }
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self failed:error]; }
+
+// Links that want a new window (some identity providers) open in the same view
+- (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+      forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+    if (action.request.URL) [webView loadRequest:action.request];
+    return nil;
+}
+
+@end
+
+static ElectraWeb *W;
+
+bool web_supported(void) { return true; }
+
+bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout) {
+    if (!W) W = [ElectraWeb new];
+    if (W.state == WEB_BUSY) return false;
+    W.want = [NSString stringWithUTF8String:want];
+    W.js = [NSString stringWithUTF8String:js];
+    W.arg = arg ? [NSString stringWithUTF8String:arg] : @"";
+    W.timeout = timeout;
+    W.maySignIn = may_sign_in;
+    [W start:url ? [NSString stringWithUTF8String:url] : nil];
+    return true;
+}
+
+WebState web_poll(char **result) {
+    if (!W) return WEB_IDLE;
+    WebState st = W.state;
+    if (st == WEB_DONE || st == WEB_FAILED || st == WEB_SIGN_IN) {
+        *result = W.result;
+        W.result = NULL;
+        W.state = WEB_IDLE;
+    }
+    return st;
+}
+
+bool web_signing_in(void) { return W && W.shown; }
+
+bool web_at(const char *want) {
+    return W && W.state == WEB_IDLE && !W.view.loading && W.view.URL &&
+           [W.view.URL.absoluteString rangeOfString:[NSString stringWithUTF8String:want]].location != NSNotFound;
+}
+
+void web_blank(void) {
+    if (W && W.state != WEB_BUSY) [W.view loadHTMLString:@"" baseURL:nil];
+}
+
+void web_cancel(void) {
+    if (W) [W finish:WEB_FAILED message:@"Cancelled"];
+}
+
+void web_sign_out(void) {
+    web_cancel();
+    char *ignored = NULL;
+    web_poll(&ignored);
+    free(ignored);
+    WKWebsiteDataStore *store = [WKWebsiteDataStore defaultDataStore];
+    [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^{}];
+    if (W) [W.view loadHTMLString:@"" baseURL:nil];
+}

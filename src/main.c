@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "control.h"
+#include "courses.h"
 #include "input.h"
 #include "links.h"
 #include "platform.h"
@@ -245,13 +246,58 @@ static int find_tab(const char *path) {
     return -1;
 }
 
+// Adds a tab after the active one and returns its index
+static int insert_tab(Tab t) {
+    int i = A.ntabs ? A.active + 1 : 0;
+    memmove(&A.tabs[i + 1], &A.tabs[i], sizeof(Tab) * (A.ntabs - i));
+    A.tabs[i] = t;
+    A.ntabs++;
+    return i;
+}
+
+static void save_stream_position(Video *v) {
+    if (courses_is_stream(video_path(v)) && video_duration(v) > 0) courses_save_position(video_path(v), video_time(v), video_duration(v));
+}
+
+// A course recording finished opening (or reopened with a fresh link after its old one broke)
+static void add_stream(StreamReady *s) {
+    int i = find_tab(s->path);
+    if (s->replace) {
+        if (i >= 0 && A.tabs[i].kind == TAB_VIDEO) video_replace_decoder(A.tabs[i].video, s->dec, s->seconds);
+        else vdec_close(s->dec);
+        return;
+    }
+    if (i < 0 && A.ntabs == MAX_TABS) {
+        toast(true, "Too many open tabs; close one first", NULL);
+        vdec_close(s->dec);
+        return;
+    }
+    if (i >= 0) {   // opened twice: keep the tab, drop the new connection
+        vdec_close(s->dec);
+    } else {
+        Tab t = { .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title) };
+        video_set_speed(t.video, A.video_speed);
+        i = insert_tab(t);
+    }
+    A.active = i;
+    A.view = VIEW_LIBRARY;
+    Video *v = A.tabs[i].video;
+    if (s->seconds > 0) video_seek(v, s->seconds);
+    video_play(v);
+    A.last_activity = GetTime();
+}
+
 // Opens path (PDF or video) in a tab, jumping to page / seeking to seconds when >= 0
 bool app_open(const char *path, int page, double seconds, bool remember) {
     if (remember) remember_position();
-    A.view = VIEW_LIBRARY;
     bool is_video = is_video_file(path);
 
     int i = find_tab(path);
+    if (i < 0 && courses_is_stream(path)) {   // a recording: a new link comes from Webex first
+        courses_reopen(path, seconds >= 0 ? seconds : courses_position(path, NULL));
+        return true;
+    }
+    A.view = VIEW_LIBRARY;
     if (i < 0) {
         if (A.ntabs == MAX_TABS) {
             toast(true, "Too many open tabs; close one first", NULL);
@@ -268,10 +314,7 @@ bool app_open(const char *path, int page, double seconds, bool remember) {
             if (remember && A.nhist) A.nhist--;
             return false;
         }
-        i = A.ntabs ? A.active + 1 : 0;
-        memmove(&A.tabs[i + 1], &A.tabs[i], sizeof(Tab) * (A.ntabs - i));
-        A.tabs[i] = t;
-        A.ntabs++;
+        i = insert_tab(t);
     }
     A.active = i;
     Tab *t = &A.tabs[i];
@@ -290,6 +333,7 @@ void app_close_tab(int i) {
     if (t->kind == TAB_PDF) pdf_close(t->pdf);
     else {
         if (PG.boost == t->video) PG.boost = NULL;
+        save_stream_position(t->video);
         video_close(t->video);
     }
     memmove(&A.tabs[i], &A.tabs[i + 1], sizeof(Tab) * (A.ntabs - i - 1));
@@ -659,6 +703,7 @@ static void handle_shortcuts(void) {
     if (inp_key_pressed(KEY_BACKSLASH) || (inp_key_down(KEY_LEFT_ALT) && inp_key_pressed(KEY_S))) app_set_sidebar(!A.sidebar_open);
     if (inp_key_pressed(KEY_ONE)) A.view = VIEW_LIBRARY;
     if (inp_key_pressed(KEY_TWO)) A.view = VIEW_NEW;
+    if (inp_key_pressed(KEY_THREE)) A.view = VIEW_COURSES;
     if (inp_key_pressed(KEY_O)) plat_dialog_open(DLG_PDF, "Open a PDF", TAG_PDF);
     if (A.view != VIEW_LIBRARY) return;
     if (inp_key_pressed(KEY_W) && A.ntabs) app_close_tab(A.active);
@@ -695,6 +740,10 @@ static void draw_sidebar(Rectangle r) {
     Rectangle nr = { r.x + 10, y, r.width - 20, 34 };
     nav_item(nr, "New transcription", ICON_SPARK, VIEW_NEW);
     if (A.run.running) ui_spinner((Vector2){ nr.x + nr.width - 18, nr.y + nr.height / 2 }, 7, T.accent);
+    y += 38;
+    Rectangle cr = { r.x + 10, y, r.width - 20, 34 };
+    nav_item(cr, "Courses", ICON_COURSES, VIEW_COURSES);
+    if (CO.loading || CO.course_loading || CO.opening[0]) ui_spinner((Vector2){ cr.x + cr.width - 18, cr.y + cr.height / 2 }, 7, T.accent);
     y += 50;
 
     DrawRectangleRec((Rectangle){ r.x + 18, y, r.width - 36, 1 }, T.border);
@@ -853,7 +902,12 @@ static void draw_video_toolbar(Rectangle r, Video *v) {
     left += w;
 
     float rx = r.x + r.width - 10 - 30;
-    if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(video_path(v));
+    if (courses_is_stream(video_path(v))) {
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_EXTERNAL, "Open in Webex", true)) {
+            video_pause(v);
+            plat_open(video_path(v));
+        }
+    } else if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(video_path(v));
     toolbar_title(r, video_title(v), left, rx);
 }
 
@@ -919,7 +973,13 @@ static void draw_video(Rectangle view, Video *v) {
     bool show = !video_playing(v) || A.scrubbing || A.speed_menu || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
     if (!show && over) hide_cursor = true;   // like a video player: the pointer fades with the controls
 
-    if (video_seeking(v)) ui_spinner((Vector2){ view.x + view.width / 2, view.y + view.height / 2 }, 18, T.text);
+    bool reconnecting = courses_reconnecting(video_path(v));
+    if (video_seeking(v) || video_buffering(v) || reconnecting) {
+        Vector2 c = { view.x + view.width / 2, view.y + (view.height - CONTROLS_H) / 2 };
+        ui_circle(c, 30, (Color){ 0, 0, 0, 120 });
+        ui_spinner(c, 18, WHITE);
+        if (reconnecting) ui_text_in(F.small, "Reconnecting...", (Rectangle){ c.x - 100, c.y + 36, 200, 20 }, 1, WHITE);
+    }
 
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
     picture_gestures(pic, v, dismissed || A.speed_menu);
@@ -1410,7 +1470,7 @@ static void usage(void) {
            "  --script <file>     run commands from a file ('-' for stdin), replies on stdout;\n"
            "                      the app quits after the last command (exit 1 if an expect failed)\n"
            "  --send [cmd ...]    send one command (or stdin lines) to a running instance and print the reply\n"
-           "  --view library|new  start in the given view\n"
+           "  --view library|new|courses  start in the given view\n"
            "  --screenshot <png>  save a screenshot after --frames frames (default 45) and quit\n"
            "  --export-icon <png> write the app icon (1024 px) and quit\n"
            "  -h, --help          show this help; run with --script and the 'help' command for the command list\n",
@@ -1418,6 +1478,33 @@ static void usage(void) {
 }
 
 static double last_motion = -10;   // last scroll or pinch: frames run at the display's rate for a while
+
+// Course recordings: requests, streams that finished opening, broken links, playing positions
+static void poll_courses(void) {
+    courses_poll();
+    StreamReady s;
+    while (courses_take_stream(&s)) add_stream(&s);
+    char msg[512];
+    if (courses_take_message(msg, sizeof(msg))) toast(true, "%s", msg);
+
+    static double last_save;
+    static char retried[PATH_LEN];   // one new link per failure, not one per frame
+    static double retried_at;
+    bool save = GetTime() - last_save > 10;
+    for (int i = 0; i < A.ntabs; i++) {
+        if (A.tabs[i].kind != TAB_VIDEO) continue;
+        Video *v = A.tabs[i].video;
+        const char *path = video_path(v);
+        if (!courses_is_stream(path)) continue;
+        if (save && video_playing(v)) save_stream_position(v);
+        if (video_failed(v) && !courses_reconnecting(path) && (strcmp(retried, path) != 0 || GetTime() - retried_at > 30)) {
+            snprintf(retried, sizeof(retried), "%s", path);
+            retried_at = GetTime();
+            courses_reconnect(path, video_time(v));
+        }
+    }
+    if (save) last_save = GetTime();
+}
 
 // Updates the app and draws one frame, leaving it to the caller to present it. `live`: called from
 // inside AppKit's live resize loop, where event polling and scripted commands must not run.
@@ -1444,6 +1531,7 @@ static void app_frame(bool live) {
     handle_dialog_result();
     handle_drops();
     handle_shortcuts();
+    poll_courses();
     for (int i = 0; i < A.ntabs; i++) {
         if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
         else if (i != A.active) pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
@@ -1465,7 +1553,11 @@ static void app_frame(bool live) {
     hide_cursor = false;
 
     A.main_rect = (Rectangle){ A.sidebar_w, 0, W - A.sidebar_w, H - sh };
+    static int last_view = -1;
+    if (A.view != last_view && A.view == VIEW_COURSES) courses_view_entered();
+    last_view = A.view;
     if (A.view == VIEW_LIBRARY) draw_library_view(A.main_rect);
+    else if (A.view == VIEW_COURSES) draw_courses_view(A.main_rect);
     else draw_new_view(A.main_rect);
     if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
     if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
@@ -1511,7 +1603,10 @@ int main(int argc, char **argv) {
             UnloadImage(icon);
             return ok ? 0 : 1;
         }
-        else if (!strcmp(argv[i], "--view") && i + 1 < argc) start_view = !strcmp(argv[++i], "new") ? VIEW_NEW : VIEW_LIBRARY;
+        else if (!strcmp(argv[i], "--view") && i + 1 < argc) {
+            i++;
+            start_view = !strcmp(argv[i], "new") ? VIEW_NEW : !strcmp(argv[i], "courses") ? VIEW_COURSES : VIEW_LIBRARY;
+        }
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage();
             return 0;
@@ -1546,6 +1641,7 @@ int main(int argc, char **argv) {
     }
     load_settings();
     app_scan_library();
+    courses_init();
     if (open_path) {
         if (DirectoryExists(open_path)) app_set_library(open_path);
         else {
@@ -1582,7 +1678,8 @@ int main(int argc, char **argv) {
 
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
     app_save_settings();
-    while (A.ntabs) app_close_tab(A.ntabs - 1);
+    while (A.ntabs) app_close_tab(A.ntabs - 1);   // also saves the streams' positions
+    courses_shutdown();
     runner_free(&A.run);
     control_shutdown();
     pdf_shutdown();

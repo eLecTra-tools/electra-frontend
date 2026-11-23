@@ -4,6 +4,7 @@
 // Each reply is a single JSON line: {"ok":true,"cmd":"...",...} or {"ok":false,...,"error":"..."}.
 // Commands that need time (clicks, waits, screenshots) keep running across frames.
 #include "app.h"
+#include "courses.h"
 #include "control.h"
 #include "input.h"
 #include "links.h"
@@ -80,7 +81,17 @@ static bool timed_out(double seconds) { return GetTime() - P.t0 > seconds; }
 
 /* ================================================================ state */
 
-static const char *view_name(void) { return A.view == VIEW_NEW ? "new" : "library"; }
+static const char *view_name(void) { return A.view == VIEW_NEW ? "new" : A.view == VIEW_COURSES ? "courses" : "library"; }
+
+static void courses_json(SB *sb) {
+    sb_printf(sb, "{\"supported\":%s,\"signed_in\":%s,\"need_sign_in\":%s,\"loading\":%s,\"error\":", CO.supported ? "true" : "false",
+              CO.signed_in ? "true" : "false", CO.need_sign_in ? "true" : "false", CO.loading ? "true" : "false");
+    sb_json_str(sb, CO.error);
+    sb_printf(sb, ",\"count\":%d,\"open\":", CO.ncourses);
+    sb_json_str(sb, CO.open >= 0 ? CO.courses[CO.open].name : "");
+    sb_printf(sb, ",\"course_loading\":%s,\"sources\":%d,\"recordings\":%d,\"opening\":%s}", CO.course_loading ? "true" : "false",
+              CO.nsources, CO.nrecs, CO.opening[0] ? "true" : "false");
+}
 
 static void tab_json(SB *sb, int i) {
     Tab *t = &A.tabs[i];
@@ -202,6 +213,8 @@ static void state_json(SB *sb) {
     sb_json_str(sb, ui_focused_label());
     sb_printf(sb, ",\"dialog\":%s,\"llm\":", plat_dialog_busy() ? "true" : "false");
     sb_json_str(sb, A.llm);
+    sb_puts(sb, ",\"courses\":");
+    courses_json(sb);
     sb_printf(sb, ",\"widgets\":%d}", ui_widget_count());
 }
 
@@ -232,6 +245,15 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "job.done")) return OUT("%d", runner_count(r, RV_DONE));
     if (!strcmp(key, "job.failed")) return OUT("%d", runner_count(r, RV_FAILED));
     if (!strcmp(key, "job.videos")) return OUT("%d", r->nvideos);
+    if (!strcmp(key, "courses.signed_in")) return OUT("%s", CO.signed_in ? "true" : "false");
+    if (!strcmp(key, "courses.need_sign_in")) return OUT("%s", CO.need_sign_in ? "true" : "false");
+    if (!strcmp(key, "courses.loading")) return OUT("%s", CO.loading || CO.course_loading ? "true" : "false");
+    if (!strcmp(key, "courses.error")) return OUT("%s", CO.open >= 0 ? CO.course_error : CO.error);
+    if (!strcmp(key, "courses.count")) return OUT("%d", CO.ncourses);
+    if (!strcmp(key, "courses.open")) return OUT("%s", CO.open >= 0 ? CO.courses[CO.open].name : "");
+    if (!strcmp(key, "courses.sources")) return OUT("%d", CO.nsources);
+    if (!strcmp(key, "courses.recordings")) return OUT("%d", CO.nrecs);
+    if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");
     if (!strncmp(key, "active.", 7)) {
         const char *k = key + 7;
         if (!strcmp(k, "index")) return OUT("%d", t ? A.active + 1 : 0);
@@ -255,6 +277,7 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "seeking")) return OUT("%s", video_seeking(t->video) ? "true" : "false");
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
             if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
+            if (!strcmp(k, "buffering")) return OUT("%s", video_buffering(t->video) ? "true" : "false");
         }
         return OUT("%s", "");
     }
@@ -518,7 +541,8 @@ static int c_type(SB *out) {
 static int c_view(SB *out) {
     if (!strcmp(arg(1), "library")) A.view = VIEW_LIBRARY;
     else if (!strcmp(arg(1), "new")) A.view = VIEW_NEW;
-    else return fail(out, "usage: view library|new");
+    else if (!strcmp(arg(1), "courses")) A.view = VIEW_COURSES;
+    else return fail(out, "usage: view library|new|courses");
     return C_OK;
 }
 
@@ -887,6 +911,25 @@ static int c_wait_for(SB *out) {
     return C_WAIT;
 }
 
+static int c_wait_until(SB *out) {
+    if (P.argc != 4 && P.argc != 5) return fail(out, "usage: wait-until <key> <op> <value> [timeout_s]");
+    char v[PATH_LEN];
+    if (!state_value(arg(1), v, sizeof(v))) return fail(out, "unknown key");
+    bool valid;
+    bool ok = script_compare(v, arg(2), arg(3), &valid);
+    if (!valid) return fail(out, "invalid operator");
+    if (ok) {
+        sb_puts(out, ",\"value\":");
+        sb_json_str(out, v);
+        return C_OK;
+    }
+    if (!timed_out(timeout_arg(4, 10))) return C_WAIT;
+    failures++;
+    sb_clear(out);
+    sb_printf(out, "timed out waiting for %s %s %s, got '%s'", arg(1), arg(2), arg(3), v);
+    return C_ERR;
+}
+
 static int c_screenshot(SB *out) {
     if (P.phase == 0) {
         if (!has_arg(1)) return fail(out, "usage: screenshot <file.png>");
@@ -974,6 +1017,7 @@ static const struct {
     { "frames", c_frames, "frames [n]" },
     { "idle", c_idle, "idle [timeout_s]           until pages are rendered and seeks/animations finish" },
     { "wait-for", c_wait_for, "wait-for <label> [timeout_s]" },
+    { "wait-until", c_wait_until, "wait-until <key> <op> <value> [timeout_s]   like expect, waiting until it holds" },
     { "screenshot", c_screenshot, "screenshot <file.png>" },
     { "echo", c_echo, "echo <text>" },
     { "quit", c_quit, "quit [exit_code]" },

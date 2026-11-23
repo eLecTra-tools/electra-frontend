@@ -1,0 +1,36 @@
+// web.h - A hidden browser for sites behind a university sign-in (macOS: WebKit)
+//
+// One task at a time: open a page, wait until the address contains a given text (redirects and
+// single sign-on hops happen on the way), then run a script in that page and hand back the string
+// it returns. When the browser stops on a sign-in page instead, a window shows it so the user can
+// sign in (SPID, CIE, second factor) themselves; the window hides again once the task's page is
+// reached. Cookies persist between runs, so signing in is needed only when the session ends.
+//
+// Everything runs on the main thread: start a task, then poll it every frame.
+#ifndef ELECTRA_WEB_H
+#define ELECTRA_WEB_H
+
+#include <stdbool.h>
+
+typedef enum { WEB_IDLE, WEB_BUSY, WEB_DONE, WEB_FAILED, WEB_SIGN_IN } WebState;
+
+bool web_supported(void);
+
+// url: page to open (NULL: run in the current page). want: text the final address must contain.
+// js: the body of an async function; `arg` is available in it as a string; it returns a string.
+// may_sign_in: a stop on a sign-in page opens the sign-in window; otherwise the task ends with
+// WEB_SIGN_IN. Fails if no page matching `want` is reached within timeout seconds (not counting
+// the time the sign-in window is open) or if the user closes the sign-in window.
+bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout);
+
+// WEB_DONE: *result is the script's string; WEB_FAILED / WEB_SIGN_IN: *result is a message. The
+// caller frees it, and the browser is idle again.
+WebState web_poll(char **result);
+
+bool web_at(const char *want);   // idle on a loaded page whose address contains `want`
+bool web_signing_in(void);       // the sign-in window is open, waiting for the user
+void web_cancel(void);
+void web_blank(void);            // leaves the current page (stops players, frees memory)
+void web_sign_out(void);         // forgets every cookie and session of the hidden browser
+
+#endif

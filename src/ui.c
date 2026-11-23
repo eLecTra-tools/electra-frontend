@@ -580,6 +580,14 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
         ARC(0.5f, 0.54f, 0.36f, -35, 268);
         TRI(0.45f, 0.07f, 0.45f, 0.35f, 0.67f, 0.21f);
         break;
+    case ICON_COURSES:   // graduation cap
+        L(0.06f, 0.4f, 0.5f, 0.2f); L(0.5f, 0.2f, 0.94f, 0.4f); L(0.94f, 0.4f, 0.5f, 0.6f); L(0.5f, 0.6f, 0.06f, 0.4f);
+        L(0.26f, 0.5f, 0.26f, 0.7f); L(0.74f, 0.5f, 0.74f, 0.7f); L(0.25f, 0.7f, 0.51f, 0.8f); L(0.49f, 0.8f, 0.75f, 0.7f);
+        L(0.88f, 0.43f, 0.88f, 0.68f);
+        break;
+    case ICON_CHEVRON:
+        L(0.38f, 0.22f, 0.66f, 0.5f); L(0.66f, 0.5f, 0.38f, 0.78f);
+        break;
     default:
         break;
     }

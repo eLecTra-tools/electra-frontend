@@ -69,4 +69,26 @@ done
 echo "Done: ${#videos[@]} lectures"
 EOF
 chmod +x fake_electra.sh
+
+# Answers for the Courses view (ELECTRA_FAKE_POLIMI=<this folder>/polimi): what the scripts run in
+# WeBeep, RecMan and Webex return. The "MP4 link" of a stream is a file in the folder.
+mkdir -p polimi
+cd polimi
+cp ../lecture.mp4 rec1.mp4
+printf '%s\n' \
+    $'101\tARTIFICIAL NEURAL NETWORKS AND DEEP LEARNING (054307 +056869 BORACCHI-MATTEUCCI) [2026-27]\t0' \
+    $'102\tFONDAMENTI DI AUTOMATICA (089123 ROSSI) [2026-27]\t0' \
+    $'103\tPRINCIPLES OF PROGRAMMING LANGUAGES (054321 PRADELLA) [2025-26]\t0' \
+    $'105\t051289 - ECONOMIA E ORGANIZZAZIONE AZIENDALE II (BONI LEONARDO) {051287 - ECONOMIA [sezione A]} [2023-24]\t0' \
+    $'104\tHIDDEN COURSE (000000) [2026-27]\t1' > courses.tsv
+printf '%s\n' \
+    $'S\tArchivio registrazioni - Matteucci\tfake://recman/anndl' \
+    $'W\tOld Lecture Recordings\tLecture 0: warm-up\tfake://preview/rec2' > sources-101.tsv
+printf '%s\n' \
+    $'19/11/2026 14:24\tLezione\tLecture 9: Transfer Learning\t105 min\t185 MB\tfake://preview/rec1' \
+    $'12/11/2026 14:22\tLaboratorio\tExe 6: Convolutional Neural Networks\t85 min\t155 MB\tfake://preview/rec1b' > recman-anndl.tsv
+printf '%s\n' $'fake://webex/rec1\trec1.mp4\t0\t1\t1\t30000\tLecture 9' > stream-rec1.tsv
+printf '%s\n' $'fake://webex/rec2\trec2-missing.mp4\t0\t1\t1\t30000\tWarm-up' > stream-rec2.tsv
+echo SIGN-IN > sources-102.tsv
+cd ..
 echo "fixtures ready in $DIR"

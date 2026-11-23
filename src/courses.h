@@ -1,0 +1,106 @@
+// courses.h - Politecnico di Milano courses and lecture recordings, streamed into the player
+//
+// The course list comes from WeBeep (Moodle), each course's recording archives from RecMan, and
+// the video of a recording from Webex, which hands out a temporary MP4 link that the player
+// streams. All of it is read through the hidden browser of web.h, with the user's own sign-in.
+// Lists are cached in the config directory so they show at once; playing positions are kept
+// there too, so a recording resumes where it was left.
+//
+// ELECTRA_FAKE_POLIMI=<dir> answers every request from files in <dir> instead (tests).
+#ifndef ELECTRA_COURSES_H
+#define ELECTRA_COURSES_H
+
+#include "vdec.h"
+
+#include <stdbool.h>
+
+#define MAX_COURSES 128
+#define MAX_SOURCES 16
+#define MAX_RECS 512
+#define LINK_LEN 1024
+
+typedef struct {
+    int id;
+    char name[256];          // "Artificial Neural Networks and Deep Learning"
+    char detail[192];        // "054307 +056869 BORACCHI-MATTEUCCI"
+    char year[16];           // "2026-27", "" when the title has none
+} Course;
+
+typedef struct {
+    char title[256];         // "Archivio registrazioni - Matteucci"
+    char url[LINK_LEN];      // RecMan entry point; "" for a group of direct Webex links
+    double listed;           // when its recordings were last read online (monotonic s), 0 never
+    bool loading, failed;
+} Source;
+
+typedef struct {
+    char key[160];           // "recman:<transfer id>", or the Webex link itself
+    char date[32];           // "19/11/2026 14:24"
+    char kind[32];           // Lezione, Laboratorio, Esercitazione, ...
+    char title[256];
+    char duration[24];       // "105 min"
+    char size[24];           // "185 MB"
+    char link[LINK_LEN];     // where playback starts (RecMan links expire with RecMan's session)
+    int source;
+} Recording;
+
+typedef struct {
+    bool supported;          // the platform has the embedded browser
+    bool signed_in;          // a course list was read (now or in an earlier run)
+    bool need_sign_in;       // the last request stopped at a sign-in page
+    bool signing_in;         // the sign-in window is open
+    bool loading;            // the course list is being read
+    char error[256];         // why the last request failed, "" if it did not
+
+    Course courses[MAX_COURSES];
+    int ncourses;
+
+    int open;                // index of the course shown, -1 for the course list
+    bool course_loading;
+    char course_error[256];
+    Source sources[MAX_SOURCES];
+    int nsources;
+    Recording recs[MAX_RECS];
+    int nrecs;
+
+    char opening[160];       // key of the recording being opened, "" if none
+    char opening_step[64];   // "Signing in", "Connecting", ...
+} Courses;
+
+extern Courses CO;
+
+void courses_init(void);     // after the config directory is known
+void courses_poll(void);     // every frame
+void courses_shutdown(void);
+
+void courses_sign_in(void);
+void courses_sign_out(void);
+void courses_refresh(bool may_sign_in);   // the course list
+void courses_open(int i);                 // shows course i and reads its recordings
+void courses_close(void);                 // back to the course list
+void courses_reload(void);                // the open course's recordings again
+void courses_play(const Recording *r);
+void courses_cancel_play(void);
+
+// Streams: `path` is the Webex playback address, which names the recording for good
+bool courses_is_stream(const char *path);
+void courses_reopen(const char *path, double seconds);      // a closed stream, from history
+void courses_reconnect(const char *path, double seconds);   // a broken stream: new link, same tab
+bool courses_reconnecting(const char *path);
+
+typedef struct {
+    VDec *dec;
+    char path[2048];
+    char title[256];
+    double seconds;          // where to start
+    bool replace;            // the decoder of the open tab with this path
+} StreamReady;
+bool courses_take_stream(StreamReady *out);          // a stream opened and ready for a tab
+bool courses_take_message(char *out, int outlen);    // an error to show, one at a time
+
+// Playing positions of streams
+const char *courses_stream_of(const Recording *r);   // its playback path, if it was played before
+double courses_position(const char *path, double *duration);   // 0 when never played
+void courses_save_position(const char *path, double t, double duration);
+
+#endif

@@ -14,7 +14,7 @@
 #define MAX_HIST 64
 #define SIDEBAR_W 248.0f
 
-enum { VIEW_LIBRARY, VIEW_NEW };
+enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES };
 enum { TAB_PDF, TAB_VIDEO };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
@@ -86,6 +86,10 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
 void app_add_video(const char *path);
 bool app_start_job(void);
 void app_set_sidebar(bool open);
+
+// courses_view.c
+void draw_courses_view(Rectangle r);
+void courses_view_entered(void);   // the view was switched to
 
 // commands.c: scripting entry points, called from the main loop
 void cmd_frame_begin(void);

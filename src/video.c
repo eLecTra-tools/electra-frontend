@@ -19,6 +19,7 @@ struct Video {
     double clock, last_t, duration;
     double speed;            // playback rate (the audio keeps its pitch)
     bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
+    bool buffering;          // a stream ran dry: the clock waits for data
     bool has_frame;
     // ---- shared with the audio callback, protected by audio_lock
     bool playing;
@@ -64,13 +65,23 @@ void video_audio_shutdown(void) {
 Video *video_open(const char *path, char *err, int errlen) {
     VDec *dec = vdec_open(path, AUDIO_RATE, err, errlen);
     if (!dec) return NULL;
+    const char *base = strrchr(path, '/');
+    char title[512];
+    snprintf(title, sizeof(title), "%s", base ? base + 1 : path);
+    char *dot = strrchr(title, '.');
+    if (dot && dot != title) *dot = '\0';
+    return video_wrap(dec, path, title);
+}
+
+VDec *video_open_decoder(const char *url, const atomic_bool *cancel, char *err, int errlen) {
+    return vdec_open_cancellable(url, AUDIO_RATE, cancel, err, errlen);
+}
+
+Video *video_wrap(VDec *dec, const char *path, const char *title) {
     Video *v = calloc(1, sizeof(*v));
     v->dec = dec;
     snprintf(v->path, sizeof(v->path), "%s", path);
-    const char *base = strrchr(path, '/');
-    snprintf(v->title, sizeof(v->title), "%s", base ? base + 1 : path);
-    char *dot = strrchr(v->title, '.');
-    if (dot && dot != v->title) *dot = '\0';
+    snprintf(v->title, sizeof(v->title), "%s", title);
     v->duration = vdec_duration(dec);
     v->volume = 1.0f;
     v->speed = 1;
@@ -83,6 +94,27 @@ Video *video_open(const char *path, char *err, int errlen) {
     v->tex = LoadTextureFromImage(img);
     SetTextureFilter(v->tex, TEXTURE_FILTER_BILINEAR);
     return v;
+}
+
+void video_replace_decoder(Video *v, VDec *dec, double t) {
+    pthread_mutex_lock(&audio_lock);   // the audio callback reads from v->dec
+    VDec *old = v->dec;
+    v->dec = dec;
+    pthread_mutex_unlock(&audio_lock);
+    vdec_close(old);
+    int w = vdec_width(dec), h = vdec_height(dec);
+    if (w != v->tex.width || h != v->tex.height) {
+        UnloadTexture(v->tex);
+        free(v->rgba);
+        v->rgba = calloc((size_t)w * h, 4);
+        Image img = { .data = v->rgba, .width = w, .height = h, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        v->tex = LoadTextureFromImage(img);
+        SetTextureFilter(v->tex, TEXTURE_FILTER_BILINEAR);
+        v->has_frame = false;
+    }
+    if (vdec_duration(dec) > 0) v->duration = vdec_duration(dec);
+    vdec_set_speed(dec, v->speed);
+    video_seek(v, t);
 }
 
 void video_close(Video *v) {
@@ -108,7 +140,8 @@ void video_update(Video *v) {
 
     // The clock runs on wall time and follows the audio device, so a starved
     // audio buffer can never freeze video presentation.
-    if (playing && !v->need_frame) {
+    v->buffering = playing && !v->need_frame && vdec_starved(v->dec);
+    if (playing && !v->need_frame && !v->buffering) {
         v->clock += dt * v->speed;
         double ac;
         if (audible && vdec_audio_clock(v->dec, &ac)) {
@@ -151,6 +184,8 @@ int video_height(const Video *v) { return v->tex.height; }
 double video_time(const Video *v) { return v->clock; }
 double video_duration(const Video *v) { return v->duration; }
 bool video_seeking(const Video *v) { return v->need_frame; }
+bool video_buffering(const Video *v) { return v->buffering; }
+bool video_failed(const Video *v) { return vdec_failed(v->dec); }
 bool video_has_audio(const Video *v) { return vdec_has_audio(v->dec); }
 
 bool video_playing(const Video *v) {

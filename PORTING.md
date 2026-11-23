@@ -21,6 +21,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
+| Courses (embedded browser for the Polimi sign-in) | ✅ WebKit | ❌ | ❌ |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
 | Paths, config dir | ✅ | ❔ | ❌ |
@@ -31,6 +32,8 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 ## Details
 
 ### Build — `Makefile`
+- On macOS the build also compiles `src/*.m` (Objective-C with ARC, `web_mac.m`) and links WebKit.
+  Elsewhere only `src/*.c` is built and `web_none.c` stands in.
 - Only `Darwin` (Homebrew prefix) and a generic Linux branch (`pkg-config raylib`, `-lmupdf -lmupdf-third`)
   exist. The Linux branch has never been run; distro MuPDF packaging differs (some need
   `-lmupdf-third`, some don't, some lack it entirely).
@@ -148,3 +151,16 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - The end-to-end GUI tests need a display. macOS works from a normal terminal; Linux CI would need
   Xvfb (or a Wayland headless compositor) plus an audio sink.
 - `screencapture` is only used for manual checks (title bar); it needs Screen Recording permission.
+
+### Courses: the embedded browser — `src/web.h`, `src/web_mac.m`, `src/web_none.c`
+- The Courses view reads WeBeep, RecMan and Webex as the signed-in user, through a hidden browser
+  that runs a script in each page and returns a string. On macOS it is a `WKWebView` with the
+  default persistent `WKWebsiteDataStore` (cookies survive restarts; "Sign out" clears it), shown
+  in its own `NSWindow` only when it stops on a sign-in page (address contains `login`, `idp`,
+  `saml`, `idbroker`, ...). Its user agent ends in `Version/18.0 Safari/605.1.15`.
+- Linux and Windows: `web_none.c` reports it unsupported and the view says so. A port needs an
+  embedded browser with persistent cookies and "run async JS in the page": WebKitGTK
+  (`webkit_web_view_evaluate_javascript`) on Linux, WebView2 (`ExecuteScriptAsync`) on Windows.
+  Everything else (`courses.c`, the view, the stream player) is portable C.
+- Streams are plain HTTPS MP4 opened by FFmpeg (`vdec_open_cancellable`: reconnect options, a
+  20 s read timeout, an interrupt callback for closing), so they work wherever FFmpeg has TLS.

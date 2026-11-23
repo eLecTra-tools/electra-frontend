@@ -159,4 +159,53 @@ screenshot shot_job.png
 open out/lecture.pdf
 idle
 expect active.title == lecture
+
+# ---- courses, with fake WeBeep / RecMan / Webex answers (ELECTRA_FAKE_POLIMI)
+view courses
+expect courses.signed_in == false
+screenshot shot_courses_signin.png
+click "Sign in"
+wait-until courses.signed_in == true 5
+expect courses.count == 4
+wait-for "Artificial Neural Networks and Deep Learning"
+wait-for "Economia e Organizzazione Aziendale II"
+screenshot shot_courses.png
+click "Artificial Neural Networks and Deep Learning"
+wait-until courses.loading == false 5
+expect courses.open == "Artificial Neural Networks and Deep Learning"
+expect courses.sources == 2
+expect courses.recordings == 3
+expect courses.error == ""
+screenshot shot_course.png
+# a recording streams into a tab
+click "Lecture 9: Transfer Learning"
+wait-until active.title == "Lecture 9: Transfer Learning" 10
+expect view == library
+expect active.playing == true
+expect active.path == fake://webex/rec1
+seek 12
+pause
+close
+# its position is kept: reopening resumes there
+view courses
+wait-for "Lecture 9: Transfer Learning"
+click "Lecture 9: Transfer Learning"
+wait-until active.title == "Lecture 9: Transfer Learning" 10
+expect active.time >= 11
+expect active.time < 14
+close
+# a recording whose video cannot be opened says so
+view courses
+wait-for "Lecture 0: warm-up"
+click "Lecture 0: warm-up"
+wait-until toast ~ "Cannot play" 10
+expect courses.opening == false
+# a course whose page needs a new sign-in
+click "All courses"
+click "Fondamenti di Automatica"
+wait-until courses.need_sign_in == true 5
+screenshot shot_course_signin.png
+click "All courses"
+click "Sign out"
+expect courses.signed_in == false
 quit

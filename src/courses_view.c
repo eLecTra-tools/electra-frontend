@@ -1,0 +1,337 @@
+// courses_view.c - The Courses view: sign-in, the WeBeep course list and a course's recordings
+#include "app.h"
+#include "courses.h"
+#include "input.h"
+#include "ui.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static float list_scroll, course_scroll;
+static int scrolled_course = -1;
+
+static void fmt_clock(double s, char *out, int outlen) {
+    int t = (int)s;
+    if (t >= 3600) snprintf(out, outlen, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
+    else snprintf(out, outlen, "%d:%02d", t / 60, t % 60);
+}
+
+// "19/11/2026 14:24" -> "19 Nov 2026"
+static void fmt_date(const char *d, char *out, int outlen) {
+    static const char *months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    int day, mon, year;
+    if (sscanf(d, "%d/%d/%d", &day, &mon, &year) == 3 && mon >= 1 && mon <= 12) snprintf(out, outlen, "%d %s %d", day, months[mon - 1], year);
+    else snprintf(out, outlen, "%s", d);
+}
+
+void courses_view_entered(void) {
+    // a quiet check that the list is current: it never opens the sign-in window by itself
+    static bool refreshed;
+    if (CO.signed_in && !refreshed && !CO.loading) {
+        refreshed = true;
+        courses_refresh(false);
+    }
+}
+
+static float header(Rectangle r, const char *title, const char *subtitle) {
+    float pad = 28, tx = r.x + pad;
+    if (!A.sidebar_open) {
+        if (ui_icon_button((Rectangle){ r.x + 14, r.y + 20, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true)) app_set_sidebar(true);
+        tx += 30;
+    }
+    ui_text(F.title, title, tx, r.y + 22, T.text);
+    ui_text(F.ui, subtitle, r.x + pad, r.y + 50, T.muted);
+    return tx;
+}
+
+static void centered_message(Rectangle r, int icon, const char *title, const char *body, const char *note) {
+    float cx = r.x + r.width / 2, cy = r.y + r.height / 2 - 70;
+    ui_circle((Vector2){ cx, cy - 20 }, 34, T.surface);
+    ui_icon(icon, (Rectangle){ cx - 18, cy - 38, 36, 36 }, T.muted);
+    ui_text_in(F.title, title, (Rectangle){ r.x, cy + 26, r.width, 28 }, 1, T.text);
+    ui_text_in(F.ui, body, (Rectangle){ r.x + 20, cy + 58, r.width - 40, 20 }, 1, T.muted);
+    if (note) ui_text_in(F.small, note, (Rectangle){ r.x + 20, cy + 80, r.width - 40, 20 }, 1, T.faint);
+}
+
+// The sign-in window is open, or a request runs: a spinner and what is happening
+static void waiting_line(Rectangle r, const char *what) {
+    float w = ui_measure(F.ui, what).x + 28;
+    float x = r.x + (r.width - w) / 2;
+    ui_spinner((Vector2){ x + 8, r.y + r.height / 2 }, 7, T.accent);
+    ui_text_in(F.ui, what, (Rectangle){ x + 26, r.y, w, r.height }, 0, T.text);
+}
+
+static void draw_signed_out(Rectangle body) {
+    centered_message(body, ICON_COURSES, "Your Polimi courses",
+                     "Sign in with your Politecnico di Milano account to list your WeBeep courses and watch their recordings here.",
+                     "You sign in on the university's own page (SPID, CIE or Polimi credentials); eLecTra never sees your password.");
+    float cx = body.x + body.width / 2, y = body.y + body.height / 2 + 44;
+    if (CO.loading) {
+        waiting_line((Rectangle){ body.x, y, body.width, 36 },
+                     CO.signing_in ? "Finish signing in in the window that opened" : "Connecting to WeBeep...");
+        if (ui_button((Rectangle){ cx - 50, y + 46, 100, 32 }, "Cancel", BTN_GHOST, ICON_NONE)) courses_sign_out();
+    } else if (ui_button((Rectangle){ cx - 80, y, 160, 36 }, "Sign in", BTN_PRIMARY, ICON_COURSES)) {
+        courses_sign_in();
+    }
+    if (CO.error[0] && !CO.loading)
+        ui_text_in(F.small, CO.error, (Rectangle){ body.x + 20, y + 48, body.width - 40, 20 }, 1, T.danger);
+}
+
+// A strip above a list: the session ended, or the sign-in window is waiting
+static float notice(Rectangle r, float y) {
+    const char *msg = NULL;
+    bool button = false;
+    if (CO.signing_in) msg = "Finish signing in in the window that opened";
+    else if (CO.need_sign_in) {
+        msg = "Your Polimi session has ended. Sign in again to update the lists and play recordings.";
+        button = true;
+    }
+    if (!msg) return y;
+    Rectangle n = { r.x + 28, y, r.width - 56, 40 };
+    ui_rounded(n, 0.3f, T.accent_soft);
+    if (CO.signing_in) ui_spinner((Vector2){ n.x + 18, n.y + 20 }, 6, T.accent);
+    else ui_icon(ICON_COURSES, (Rectangle){ n.x + 10, n.y + 12, 16, 16 }, T.accent_hi);
+    ui_text_in(F.ui, msg, (Rectangle){ n.x + 34, n.y, n.width - 150, n.height }, 0, T.text);
+    if (button && ui_button((Rectangle){ n.x + n.width - 104, n.y + 5, 96, 30 }, "Sign in", BTN_PRIMARY, ICON_NONE)) {
+        if (CO.open >= 0) courses_reload();
+        else courses_sign_in();
+    }
+    return y + 52;
+}
+
+static int cmp_year(const void *a, const void *b) {
+    const char *x = *(const char *const *)a, *y = *(const char *const *)b;
+    if (!x[0] != !y[0]) return x[0] ? -1 : 1;   // courses without a year last
+    return strcmp(y, x);
+}
+
+static float scroll_area(Rectangle list, float *scroll, float content) {
+    if (ui_hover(list)) *scroll -= inp_scroll().y;
+    *scroll = fmaxf(0, fminf(*scroll, content - list.height));
+    if (content <= list.height) *scroll = 0;
+    return *scroll;
+}
+
+static void draw_course_list(Rectangle r, float top) {
+    float pad = 28;
+    Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    const char *years[MAX_COURSES];
+    int ny = 0;
+    for (int i = 0; i < CO.ncourses; i++) {
+        bool seen = false;
+        for (int j = 0; j < ny; j++) if (!strcmp(years[j], CO.courses[i].year)) seen = true;
+        if (!seen) years[ny++] = CO.courses[i].year;
+    }
+    qsort(years, ny, sizeof(years[0]), cmp_year);
+
+    const float row_h = 54, head_h = 40;
+    float content = ny * head_h + CO.ncourses * (row_h + 4) + 20;
+    float y = list.y - scroll_area(list, &list_scroll, content);
+    if (CO.ncourses == 0) {
+        ui_text_in(F.ui, CO.loading ? "Reading your courses..." : "No courses on WeBeep", (Rectangle){ list.x, list.y + 20, list.width, 24 }, 1, T.muted);
+        return;
+    }
+    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    for (int k = 0; k < ny; k++) {
+        if (y + head_h > list.y && y < list.y + list.height)
+            ui_text(F.small, years[k][0] ? years[k] : "OTHER", list.x + pad, y + 16, k == 0 ? T.accent_hi : T.faint);
+        y += head_h;
+        for (int i = 0; i < CO.ncourses; i++) {
+            Course *c = &CO.courses[i];
+            if (strcmp(c->year, years[k]) != 0) continue;
+            Rectangle it = { list.x + pad - 8, y, list.width - 2 * pad + 16, row_h };
+            y += row_h + 4;
+            if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
+            bool hover = ui_hover(it) && ui_hover(list);
+            ui_rounded(it, 0.18f, hover ? T.surface_hi : T.surface);
+            if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            ui_icon(ICON_COURSES, (Rectangle){ it.x + 14, it.y + 17, 20, 20 }, hover ? T.accent : T.muted);
+            ui_text_in(F.bold, c->name, (Rectangle){ it.x + 48, it.y + 7, it.width - 90, 22 }, 0, T.text);
+            ui_text_in(F.small, c->detail, (Rectangle){ it.x + 48, it.y + 29, it.width - 90, 18 }, 0, T.muted);
+            ui_icon(ICON_CHEVRON, (Rectangle){ it.x + it.width - 30, it.y + 19, 16, 16 }, T.faint);
+            bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+            if (ui_clicked(it, visible ? c->name : NULL) && ui_hover(list)) {
+                courses_open(i);
+                course_scroll = 0;
+                scrolled_course = i;
+            }
+        }
+    }
+    EndScissorMode();
+}
+
+static void recording_row(Rectangle it, const Recording *rec, bool hover) {
+    bool opening = !strcmp(CO.opening, rec->key);
+    ui_rounded(it, 0.18f, hover ? T.surface_hi : T.surface);
+
+    Vector2 c = { it.x + 26, it.y + it.height / 2 };
+    ui_circle(c, 15, opening || hover ? T.accent : T.panel);
+    if (opening) ui_spinner(c, 7, WHITE);
+    else ui_icon(ICON_PLAY, (Rectangle){ c.x - 7, c.y - 7, 14, 14 }, hover ? WHITE : T.muted);
+
+    float x = it.x + 54, right = it.x + it.width - 14;
+    // right side: duration, then the playing position
+    char buf[96];
+    if (rec->duration[0]) {
+        ui_text_in(F.small, rec->duration, (Rectangle){ right - 64, it.y, 64, it.height }, 2, T.muted);
+        right -= 76;
+    }
+    const char *path = courses_stream_of(rec);
+    double dur = 0, t = path ? courses_position(path, &dur) : 0;
+    if (t > 5 && dur > 0) {
+        Rectangle bar = { right - 90, it.y + it.height / 2 + 9, 90, 3 };
+        bool done = t >= dur - 15;
+        if (done) snprintf(buf, sizeof(buf), "Watched");
+        else {
+            char at[32];
+            fmt_clock(t, at, sizeof(at));
+            snprintf(buf, sizeof(buf), "Resume %s", at);
+        }
+        ui_text_in(F.small, buf, (Rectangle){ bar.x - 20, it.y + 6, bar.width + 20, it.height / 2 }, 2, done ? T.success : T.accent_hi);
+        ui_rounded(bar, 1, T.border);
+        ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)fmin(1, t / dur), bar.height }, 1, done ? T.success : T.accent);
+        right -= 104;
+    }
+
+    float ty = it.y + 8;
+    char date[48] = "";
+    fmt_date(rec->date, date, sizeof(date));
+    float lx = x;
+    if (rec->kind[0]) {   // kind chip
+        float kw = ui_measure(F.tiny, rec->kind).x + 12;
+        Rectangle chip = { lx, ty + 2, kw, 16 };
+        bool lecture = !strcmp(rec->kind, "Lezione");
+        ui_rounded(chip, 0.5f, lecture ? T.accent_soft : T.panel);
+        ui_text_in(F.tiny, rec->kind, chip, 1, lecture ? T.accent_hi : T.muted);
+        lx += kw + 8;
+    }
+    if (date[0]) ui_text_in(F.small, date, (Rectangle){ lx, ty, 160, 20 }, 0, T.muted);
+    if (opening) {
+        float dw = date[0] ? ui_measure(F.small, date).x + 12 : 0;
+        snprintf(buf, sizeof(buf), "%s...", CO.signing_in ? "Waiting for sign-in" : CO.opening_step);
+        ui_text_in(F.small, buf, (Rectangle){ lx + dw, ty, 220, 20 }, 0, T.accent_hi);
+    }
+    ui_text_in(F.bold, rec->title, (Rectangle){ x, it.y + 28, right - x, 22 }, 0, T.text);
+}
+
+static void draw_course(Rectangle r, float top) {
+    float pad = 28;
+    if (scrolled_course != CO.open) {
+        course_scroll = 0;
+        scrolled_course = CO.open;
+    }
+    if (CO.course_error[0]) {
+        Rectangle e = { r.x + pad, top, r.width - 2 * pad, 36 };
+        ui_rounded(e, 0.3f, (Color){ T.danger.r, T.danger.g, T.danger.b, 40 });
+        ui_icon(ICON_X, (Rectangle){ e.x + 10, e.y + 10, 16, 16 }, T.danger);
+        ui_text_in(F.ui, CO.course_error, (Rectangle){ e.x + 34, e.y, e.width - 140, e.height }, 0, T.text);
+        if (!CO.course_loading && ui_button((Rectangle){ e.x + e.width - 92, e.y + 4, 84, 28 }, "Retry", BTN_SECONDARY, ICON_REFRESH))
+            courses_reload();
+        top += 46;
+    }
+    Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    const float row_h = 58, head_h = 44;
+    float content = CO.nsources * head_h + CO.nrecs * (row_h + 4) + 20;
+    float y = list.y - scroll_area(list, &course_scroll, content);
+
+    if (CO.nsources == 0) {
+        if (CO.course_loading) waiting_line((Rectangle){ list.x, list.y + 20, list.width, 30 }, "Looking for recordings on WeBeep...");
+        else if (!CO.course_error[0] && !CO.need_sign_in)
+            ui_text_in(F.ui, "This course page links no recordings", (Rectangle){ list.x, list.y + 20, list.width, 24 }, 1, T.muted);
+        return;
+    }
+    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    for (int s = 0; s < CO.nsources; s++) {
+        Source *src = &CO.sources[s];
+        int n = 0;
+        for (int i = 0; i < CO.nrecs; i++) n += CO.recs[i].source == s;
+        if (y + head_h > list.y && y < list.y + list.height) {
+            ui_text(F.bold, src->title, list.x + pad, y + 16, T.text);
+            float tw = ui_measure(F.bold, src->title).x;
+            char count[48];
+            snprintf(count, sizeof(count), n == 1 ? "1 recording" : "%d recordings", n);
+            if (src->loading) {
+                ui_spinner((Vector2){ list.x + pad + tw + 18, y + 25 }, 6, T.accent);
+                snprintf(count, sizeof(count), n ? "%d recordings, updating" : "reading the archive", n);
+            } else if (src->failed) snprintf(count, sizeof(count), "%d recordings, could not update", n);
+            ui_text(F.small, count, list.x + pad + tw + (src->loading ? 32 : 12), y + 18, src->failed ? T.danger : T.faint);
+        }
+        y += head_h;
+        for (int i = 0; i < CO.nrecs; i++) {
+            Recording *rec = &CO.recs[i];
+            if (rec->source != s) continue;
+            Rectangle it = { list.x + pad - 8, y, list.width - 2 * pad + 16, row_h };
+            y += row_h + 4;
+            if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
+            bool hover = ui_hover(it) && ui_hover(list);
+            if (hover) {
+                ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+                if (rec->size[0]) {
+                    char tip[64];
+                    snprintf(tip, sizeof(tip), "Play (%s)", rec->size);
+                    ui_tooltip(tip);
+                }
+            }
+            recording_row(it, rec, hover);
+            bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+            if (ui_clicked(it, visible ? rec->title : NULL) && ui_hover(list)) courses_play(rec);
+        }
+    }
+    EndScissorMode();
+}
+
+void draw_courses_view(Rectangle r) {
+    DrawRectangleRec(r, T.bg);
+    float pad = 28;
+    bool course = CO.open >= 0;
+    Course *c = course ? &CO.courses[CO.open] : NULL;
+    float tx;
+    if (course) {
+        tx = header(r, "", "");
+        Rectangle back = { tx - 6, r.y + 20, 30, 30 };
+        if (ui_icon_button(back, ICON_BACK, "All courses", true)) {
+            courses_close();
+            return;
+        }
+        ui_text_in(F.title, c->name, (Rectangle){ back.x + 38, r.y + 18, r.width - (back.x + 38 - r.x) - 150, 34 }, 0, T.text);
+        char sub[256];
+        snprintf(sub, sizeof(sub), "%s%s%s", c->detail, c->detail[0] && c->year[0] ? "  -  " : "", c->year);
+        ui_text_in(F.ui, sub, (Rectangle){ r.x + pad, r.y + 50, r.width - 2 * pad - 120, 20 }, 0, T.muted);
+    } else {
+        header(r, "Courses", CO.supported ? "Lecture recordings from WeBeep, played here without downloading them" : "");
+    }
+    if (!CO.supported) {
+        centered_message(r, ICON_COURSES, "Courses are not available here yet",
+                         "Signing in to WeBeep needs the embedded browser, which eLecTra has on macOS for now.", NULL);
+        return;
+    }
+    if (!CO.signed_in) {
+        draw_signed_out((Rectangle){ r.x, r.y + 80, r.width, r.height - 80 });
+        return;
+    }
+
+    // top right: refresh and sign out
+    float rx = r.x + r.width - pad;
+    rx -= 96;
+    if (ui_button((Rectangle){ rx, r.y + 20, 96, 30 }, "Sign out", BTN_GHOST, ICON_NONE)) {
+        courses_sign_out();
+        return;
+    }
+    rx -= 38;
+    bool busy = course ? CO.course_loading : CO.loading;
+    if (busy) ui_spinner((Vector2){ rx + 15, r.y + 35 }, 7, T.accent);
+    else if (ui_icon_button((Rectangle){ rx, r.y + 20, 30, 30 }, ICON_REFRESH, course ? "Update the recordings" : "Update the course list", true)) {
+        if (course) courses_reload();
+        else courses_refresh(true);
+    }
+
+    float top = notice(r, r.y + 84);
+    if (!course && CO.error[0] && !CO.loading) {
+        ui_text_in(F.small, CO.error, (Rectangle){ r.x + pad, top - 6, r.width - 2 * pad, 18 }, 0, T.danger);
+        top += 16;
+    }
+    if (course) draw_course(r, top);
+    else draw_course_list(r, top);
+}

@@ -1,0 +1,1090 @@
+// courses.c - Politecnico di Milano courses and recordings (see courses.h)
+#include "courses.h"
+#include "platform.h"
+#include "video.h"
+#include "web.h"
+
+#include <ctype.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#define WEBEEP_HOME "https://webeep.polimi.it/my/"
+#define WEBEEP_PAGE "webeep.polimi.it/my"
+#define LIST_FRESH (15 * 60)   // seconds RecMan's links stay usable after reading the list
+#define MAX_STREAMS 1024
+#define MAX_POSITIONS 1024
+
+Courses CO;
+
+/* ================================================================ scripts run in the pages */
+
+// Moodle web service calls with the page's session key (the same ones WeBeep's own pages make)
+#define JS_MOODLE \
+    "const clean = s => String(s ?? '').replace(/[\\t\\r\\n]+/g, ' ').trim();\n" \
+    "const call = async (m, a) => {\n" \
+    "  const r = await fetch(`/lib/ajax/service.php?sesskey=${M.cfg.sesskey}&info=${m}`, {method: 'POST',\n" \
+    "    headers: {'Content-Type': 'application/json'}, body: JSON.stringify([{index: 0, methodname: m, args: a}])});\n" \
+    "  const j = await r.json();\n" \
+    "  if (!Array.isArray(j) || j[0].error) throw new Error((j[0] && j[0].exception && j[0].exception.message) || 'WeBeep refused the request');\n" \
+    "  return j[0].data;\n" \
+    "};\n"
+
+// id, full name, hidden
+static const char *JS_COURSES = JS_MOODLE
+    "const d = await call('core_course_get_enrolled_courses_by_timeline_classification',\n"
+    "  {offset: 0, limit: 0, classification: 'all', sort: 'fullname'});\n"
+    "return d.courses.map(c => [c.id, clean(c.fullname), c.hidden ? 1 : 0].join('\\t')).join('\\n');\n";
+
+// The course's recording links: RecMan archives ("S", module name, link) and Webex recordings
+// linked directly ("W", module name, link text, link). Live classrooms (/meet/) are not recordings.
+static const char *JS_SOURCES = JS_MOODLE
+    "const st = JSON.parse(await call('core_courseformat_get_state', {courseid: Number(arg)}));\n"
+    "const secs = st.section.filter(s => /registra|recording|videolez|lezioni/i.test(s.title)).map(s => s.id);\n"
+    "const cms = st.cm.filter(m => (m.module === 'url' || m.module === 'page') &&\n"
+    "  (secs.includes(m.sectionid) || /registra|recording|videolez/i.test(m.name)));\n"
+    "const out = [], seen = new Set();\n"
+    "const recman = h => /getservizio|recman/i.test(h);\n"
+    "const webex = h => /webex\\.com\\//i.test(h) && /recordingservice|lsr\\.php|ldr\\.php|\\/nbr\\//i.test(h);\n"
+    "for (const m of cms) {\n"
+    "  const html = await fetch(`/mod/${m.module}/view.php?id=${m.id}&forceview=1`).then(r => r.text());\n"
+    "  const doc = new DOMParser().parseFromString(html, 'text/html');\n"
+    "  for (const a of doc.querySelectorAll('.urlworkaround a, #region-main a')) {\n"
+    "    const h = a.href;\n"
+    "    if (!h || seen.has(h)) continue;\n"
+    "    if (recman(h)) { seen.add(h); out.push(['S', clean(m.name), h].join('\\t')); }\n"
+    "    else if (webex(h)) { seen.add(h); out.push(['W', clean(m.name), clean(a.textContent) || clean(m.name), h].join('\\t')); }\n"
+    "  }\n"
+    "}\n"
+    "return out.join('\\n');\n";
+
+// RecMan's table, every page of it: date, kind, topic, duration, size, play link
+static const char *JS_RECMAN =
+    "const clean = s => String(s ?? '').replace(/\\s+/g, ' ').trim();\n"
+    "let doc = document;\n"
+    "const all = [...document.querySelectorAll('a')].find(a => a.textContent.trim() === 'tutte');\n"
+    "if (all) doc = new DOMParser().parseFromString(await fetch(all.href).then(r => r.text()), 'text/html');\n"
+    "const rows = [...doc.querySelectorAll('tr')].filter(tr => !tr.querySelector('table') && tr.querySelector('a[href*=\"evn_preview_link\"]'));\n"
+    "return rows.map(tr => {\n"
+    "  const td = [...tr.querySelectorAll('td')].map(t => clean(t.textContent));\n"
+    "  const a = tr.querySelector('a[href*=\"evn_preview_link\"]');\n"
+    "  return [td[1], td[3], td[4], td[6], td[7], new URL(a.getAttribute('href'), location.href).href].join('\\t');\n"
+    "}).join('\\n');\n";
+
+// On a Webex recording page: its stream. Fields: playback path, MP4 link, download prevented,
+// download allowed, playback allowed, duration (ms), name.
+static const char *JS_STREAM =
+    "document.querySelectorAll('video, audio').forEach(v => { v.muted = true; v.pause(); });\n"
+    "const id = (location.pathname.match(/recording\\/(?:play\\/)?([0-9a-f]{32})/) || [])[1];\n"
+    "if (!id) throw new Error('Not a Webex recording page');\n"
+    "const site = (location.pathname.match(/sites\\/([^/]+)/) || [])[1] || location.hostname.split('.')[0];\n"
+    "const r = await fetch(`/webappng/api/v1/recordings/${id}/stream?siteurl=${site}`, {credentials: 'include'});\n"
+    "if (!r.ok) throw new Error('Webex answered ' + r.status);\n"
+    "const s = await r.json();\n"
+    "const clean = v => String(v ?? '').replace(/[\\t\\r\\n]+/g, ' ').trim();\n"
+    "return [`${location.origin}/recordingservice/sites/${site}/recording/${id}/playback`, s.fallbackPlaySrc || '',\n"
+    "  s.preventDownload || s.enforcePreventDownload ? 1 : 0, s.plainToDownload ? 1 : 0, s.plainToPlayback === false ? 0 : 1,\n"
+    "  s.duration || 0, clean(s.recordName)].join('\\t');\n";
+
+/* ================================================================ small helpers */
+
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void copy(char *dst, size_t n, const char *src) { snprintf(dst, n, "%s", src ? src : ""); }
+#define COPY(dst, src) copy(dst, sizeof(dst), src)
+
+static int split(char *line, char **f, int max) {
+    int n = 0;
+    f[n++] = line;
+    for (char *p = line; *p && n < max; p++) {
+        if (*p == '\t') {
+            *p = '\0';
+            f[n++] = p + 1;
+        }
+    }
+    return n;
+}
+
+static void cache_path(char *out, int outlen, const char *name) {
+    char dir[2048];
+    plat_config_dir(dir, sizeof(dir));
+    snprintf(out, outlen, "%s/polimi/%s", dir, name);
+}
+
+static void ensure_cache_dir(void) {
+    char dir[2048], sub[2100];
+    plat_config_dir(dir, sizeof(dir));
+    char parent[2048];
+    COPY(parent, dir);
+    char *slash = strrchr(parent, '/');
+    if (slash) {
+        *slash = '\0';
+        mkdir(parent, 0755);
+    }
+    mkdir(dir, 0755);
+    snprintf(sub, sizeof(sub), "%s/polimi", dir);
+    mkdir(sub, 0700);   // RecMan links in it act as session tokens for a while
+}
+
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc(n + 1);
+    if (buf && fread(buf, 1, n, f) != (size_t)n) n = 0;
+    if (buf) buf[n] = '\0';
+    fclose(f);
+    return buf;
+}
+
+static void write_file(const char *path, const char *text) {
+    ensure_cache_dir();
+    char tmp[2100];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+    rename(tmp, path);
+}
+
+static void trim_end(char *s) {
+    size_t n = strlen(s);
+    while (n && s[n - 1] == ' ') s[--n] = '\0';
+}
+
+// Cuts a trailing "(...)" or "{...}" group off s and copies its inside to out
+static bool cut_group(char *s, char open, char close, char *out, size_t outlen) {
+    trim_end(s);
+    size_t n = strlen(s);
+    if (!n || s[n - 1] != close) return false;
+    int depth = 0;
+    for (int i = (int)n - 1; i >= 0; i--) {
+        if (s[i] == close) depth++;
+        else if (s[i] == open && --depth == 0) {
+            s[n - 1] = '\0';
+            if (out) snprintf(out, outlen, "%s", s + i + 1);
+            s[i] = '\0';
+            trim_end(s);
+            return true;
+        }
+    }
+    return false;
+}
+
+// WeBeep titles come as
+//   "ARTIFICIAL NEURAL NETWORKS AND DEEP LEARNING (054307 +056869 BORACCHI-MATTEUCCI) [2026-27]"
+//   "051289 - ECONOMIA E ORGANIZZAZIONE AZIENDALE (BONI LEONARDO) [2023-24]"
+//   "051589 - MODEL IDENTIFICATION ... - 2ND MODULE (SAVARESI SERGIO MATTEO) {051587 - ... [sezione A]} [2026-27]"
+static void parse_course_name(const char *full, Course *c) {
+    char s[512], code[32] = "", people[192] = "";
+    COPY(s, full);
+    c->year[0] = c->detail[0] = '\0';
+    trim_end(s);
+    char *br = strrchr(s, '[');
+    if (br && isdigit((unsigned char)br[1]) && strchr(br, ']')) {
+        *strchr(br, ']') = '\0';
+        COPY(c->year, br + 1);
+        *br = '\0';
+    }
+    cut_group(s, '{', '}', NULL, 0);   // the course this module belongs to
+    cut_group(s, '(', ')', people, sizeof(people));
+    char *p = s;
+    size_t digits = strspn(p, "0123456789");
+    if (digits >= 5 && !strncmp(p + digits, " - ", 3)) {
+        snprintf(code, sizeof(code), "%.*s", (int)digits, p);
+        memmove(s, p + digits + 3, strlen(p + digits + 3) + 1);
+    }
+    snprintf(c->detail, sizeof(c->detail), "%s%s%s", code, code[0] && people[0] ? " " : "", people);
+
+    // WeBeep titles are upper case: "Artificial Neural Networks and Deep Learning"
+    static const char *small[] = { "and", "of", "the", "for", "in", "to", "a", "an", "on", "with", "di", "e", "ed", "del",
+                                   "della", "dei", "delle", "degli", "per", "la", "il", "le", "lo", "gli", "con", "da",
+                                   "al", "alla", "nel", "nella", "dell", NULL };
+    bool upper = true;
+    for (char *p = s; *p; p++) if (islower((unsigned char)*p)) upper = false;
+    if (upper) {
+        bool first = true;
+        for (char *w = s; *w;) {
+            char *e = w;
+            while (*e && *e != ' ' && *e != '-' && *e != '\'' && *e != '/') e++;
+            size_t len = e - w;
+            bool roman = len > 0 && strspn(w, "IVX") >= len;
+            bool digits = false;
+            for (char *q = w; q < e; q++) if (isdigit((unsigned char)*q)) digits = true;
+            if (!roman && !digits) {
+                for (char *q = w; q < e; q++) *q = (char)tolower((unsigned char)*q);
+                bool is_small = false;
+                for (int i = 0; small[i]; i++) if (strlen(small[i]) == len && !strncmp(w, small[i], len)) is_small = true;
+                if (len && (first || !is_small)) *w = (char)toupper((unsigned char)*w);
+            }
+            first = false;
+            w = *e ? e + 1 : e;
+        }
+    }
+    COPY(c->name, s);
+}
+
+static void transfer_key(const char *link, char *out, int outlen) {
+    const char *t = strstr(link, "transfer_id=");
+    if (!t) {
+        snprintf(out, outlen, "%s", link);
+        return;
+    }
+    t += strlen("transfer_id=");
+    int n = (int)strcspn(t, "&#");
+    snprintf(out, outlen, "recman:%.*s", n, t);
+}
+
+/* ================================================================ stream links and positions */
+
+typedef struct { char key[160]; char path[256]; char title[256]; } StreamEntry;
+static StreamEntry streams[MAX_STREAMS];
+static int nstreams;
+
+typedef struct { char path[256]; double t, duration; } Position;
+static Position positions[MAX_POSITIONS];
+static int npositions;
+
+static void load_streams(void) {
+    char path[2100];
+    cache_path(path, sizeof(path), "streams.tsv");
+    char *text = read_file(path), *save = NULL;
+    nstreams = 0;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line && nstreams < MAX_STREAMS; line = strtok_r(NULL, "\n", &save)) {
+        char *f[3];
+        if (split(line, f, 3) < 3) continue;
+        COPY(streams[nstreams].key, f[0]);
+        COPY(streams[nstreams].path, f[1]);
+        COPY(streams[nstreams].title, f[2]);
+        nstreams++;
+    }
+    free(text);
+}
+
+static StreamEntry *find_stream(const char *key, const char *path) {
+    for (int i = 0; i < nstreams; i++)
+        if ((key && !strcmp(streams[i].key, key)) || (path && !strcmp(streams[i].path, path))) return &streams[i];
+    return NULL;
+}
+
+static void save_streams(void) {
+    size_t cap = (size_t)nstreams * 700 + 1, len = 0;
+    char *text = malloc(cap);
+    if (!text) return;
+    text[0] = '\0';
+    for (int i = 0; i < nstreams; i++)
+        len += snprintf(text + len, cap - len, "%s\t%s\t%s\n", streams[i].key, streams[i].path, streams[i].title);
+    char path[2100];
+    cache_path(path, sizeof(path), "streams.tsv");
+    write_file(path, text);
+    free(text);
+}
+
+static void remember_stream(const char *key, const char *path, const char *title) {
+    StreamEntry *e = find_stream(key, NULL);
+    if (!e) {
+        if (nstreams == MAX_STREAMS) memmove(&streams[0], &streams[1], sizeof(streams[0]) * --nstreams);
+        e = &streams[nstreams++];
+    }
+    COPY(e->key, key);
+    COPY(e->path, path);
+    COPY(e->title, title);
+    save_streams();
+}
+
+static void forget_stream(const char *key) {
+    StreamEntry *e = find_stream(key, NULL);
+    if (!e) return;
+    memmove(e, e + 1, sizeof(*e) * (&streams[nstreams] - e - 1));
+    nstreams--;
+    save_streams();
+}
+
+static void load_positions(void) {
+    char path[2100];
+    cache_path(path, sizeof(path), "positions.tsv");
+    char *text = read_file(path), *save = NULL;
+    npositions = 0;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line && npositions < MAX_POSITIONS; line = strtok_r(NULL, "\n", &save)) {
+        char *f[3];
+        if (split(line, f, 3) < 3) continue;
+        COPY(positions[npositions].path, f[0]);
+        positions[npositions].t = atof(f[1]);
+        positions[npositions].duration = atof(f[2]);
+        npositions++;
+    }
+    free(text);
+}
+
+const char *courses_stream_of(const Recording *r) {
+    StreamEntry *e = find_stream(r->key, NULL);
+    return e ? e->path : NULL;
+}
+
+double courses_position(const char *path, double *duration) {
+    for (int i = 0; i < npositions; i++) {
+        if (!strcmp(positions[i].path, path)) {
+            if (duration) *duration = positions[i].duration;
+            return positions[i].t;
+        }
+    }
+    if (duration) *duration = 0;
+    return 0;
+}
+
+void courses_save_position(const char *path, double t, double duration) {
+    Position *p = NULL;
+    for (int i = 0; i < npositions; i++) if (!strcmp(positions[i].path, path)) p = &positions[i];
+    if (p && (int)p->t == (int)t && p->duration == duration) return;
+    if (!p) {
+        if (npositions == MAX_POSITIONS) memmove(&positions[0], &positions[1], sizeof(positions[0]) * --npositions);
+        p = &positions[npositions++];
+        COPY(p->path, path);
+    }
+    p->t = t;
+    p->duration = duration;
+    size_t cap = (size_t)npositions * 300 + 1, len = 0;
+    char *text = malloc(cap);
+    if (!text) return;
+    text[0] = '\0';
+    for (int i = 0; i < npositions; i++)
+        len += snprintf(text + len, cap - len, "%s\t%.1f\t%.1f\n", positions[i].path, positions[i].t, positions[i].duration);
+    char file[2100];
+    cache_path(file, sizeof(file), "positions.tsv");
+    write_file(file, text);
+    free(text);
+}
+
+/* ================================================================ cached lists */
+
+static void parse_courses(char *text) {
+    CO.ncourses = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(text, "\n", &save); line && CO.ncourses < MAX_COURSES; line = strtok_r(NULL, "\n", &save)) {
+        char *f[3];
+        if (split(line, f, 3) < 3 || atoi(f[2])) continue;   // hidden from the user's dashboard
+        Course *c = &CO.courses[CO.ncourses++];
+        c->id = atoi(f[0]);
+        parse_course_name(f[1], c);
+    }
+}
+
+static void course_file(int id, char *out, int outlen) {
+    char name[64];
+    snprintf(name, sizeof(name), "course-%d.tsv", id);
+    cache_path(out, outlen, name);
+}
+
+static void save_course(void) {
+    if (CO.open < 0) return;
+    size_t cap = (size_t)(CO.nsources + 1) * 1400 + (size_t)CO.nrecs * 1700 + 1, len = 0;
+    char *text = malloc(cap);
+    if (!text) return;
+    text[0] = '\0';
+    for (int i = 0; i < CO.nsources; i++) len += snprintf(text + len, cap - len, "S\t%s\t%s\n", CO.sources[i].title, CO.sources[i].url);
+    for (int i = 0; i < CO.nrecs; i++) {
+        Recording *r = &CO.recs[i];
+        len += snprintf(text + len, cap - len, "R\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r->source, r->key, r->date, r->kind, r->title,
+                        r->duration, r->size, r->link);
+    }
+    char path[2100];
+    course_file(CO.courses[CO.open].id, path, sizeof(path));
+    write_file(path, text);
+    free(text);
+}
+
+static void load_course(int id) {
+    CO.nsources = CO.nrecs = 0;
+    char path[2100];
+    course_file(id, path, sizeof(path));
+    char *text = read_file(path), *save = NULL;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[10];
+        int n = split(line, f, 10);
+        if (!strcmp(f[0], "S") && n >= 3 && CO.nsources < MAX_SOURCES) {
+            Source *s = &CO.sources[CO.nsources++];
+            memset(s, 0, sizeof(*s));
+            COPY(s->title, f[1]);
+            COPY(s->url, f[2]);
+        } else if (!strcmp(f[0], "R") && n >= 10 && CO.nrecs < MAX_RECS) {
+            Recording *r = &CO.recs[CO.nrecs++];
+            r->source = atoi(f[1]);
+            COPY(r->key, f[2]);
+            COPY(r->date, f[3]);
+            COPY(r->kind, f[4]);
+            COPY(r->title, f[5]);
+            COPY(r->duration, f[6]);
+            COPY(r->size, f[7]);
+            COPY(r->link, f[8]);
+            if (r->source >= CO.nsources) CO.nrecs--;
+        }
+    }
+    free(text);
+}
+
+/* ================================================================ requests: the web or the fixtures */
+
+enum { T_NONE, T_COURSES, T_SOURCES, T_RECMAN, T_STREAM };
+
+static const char *fake_dir;
+static int task;
+static bool task_sign_in;
+static double fake_at;
+static char *fake_result;
+static WebState fake_state;
+
+static void fake_answer(int kind, const char *url, const char *arg) {
+    char file[2100], name[256] = "";
+    const char *last = url ? strrchr(url, '/') : NULL;
+    if (kind == T_COURSES) snprintf(name, sizeof(name), "courses.tsv");
+    else if (kind == T_SOURCES) snprintf(name, sizeof(name), "sources-%s.tsv", arg);
+    else if (kind == T_RECMAN) snprintf(name, sizeof(name), "recman-%s.tsv", last ? last + 1 : "");
+    else snprintf(name, sizeof(name), "stream-%s.tsv", last ? last + 1 : "");
+    snprintf(file, sizeof(file), "%s/%s", fake_dir, name);
+    char *text = read_file(file);
+    fake_at = now_s() + 0.3;
+    if (!text) {
+        fake_state = WEB_FAILED;
+        char msg[300];
+        snprintf(msg, sizeof(msg), "no fixture %s", name);
+        fake_result = strdup(msg);
+        return;
+    }
+    size_t n = strlen(text);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) text[--n] = '\0';
+    if (!strcmp(text, "SIGN-IN")) {
+        fake_state = WEB_SIGN_IN;
+        free(text);
+        fake_result = strdup("Sign-in needed");
+        return;
+    }
+    fake_state = WEB_DONE;
+    if (kind == T_STREAM) {   // the MP4 link is a file next to the fixtures
+        char *f[7], line[4096];
+        COPY(line, text);
+        if (split(line, f, 7) == 7 && f[1][0] != '/') {
+            char out[8192];
+            snprintf(out, sizeof(out), "%s\t%s/%s\t%s\t%s\t%s\t%s\t%s", f[0], fake_dir, f[1], f[2], f[3], f[4], f[5], f[6]);
+            free(text);
+            text = strdup(out);
+        }
+    }
+    fake_result = text;
+}
+
+static bool task_start(int kind, const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout) {
+    task = kind;
+    task_sign_in = may_sign_in;
+    if (fake_dir) {
+        fake_answer(kind, url, arg);
+        return true;
+    }
+    if (web_start(url, want, js, arg, may_sign_in, timeout)) return true;
+    task = T_NONE;
+    return false;
+}
+
+static WebState task_poll(char **result) {
+    if (!task) return WEB_IDLE;
+    if (fake_dir) {
+        if (now_s() < fake_at) return WEB_BUSY;
+        *result = fake_result;
+        fake_result = NULL;
+        return fake_state;
+    }
+    return web_poll(result);
+}
+
+static void task_cancel(void) {
+    if (!task) return;
+    if (fake_dir) {
+        free(fake_result);
+        fake_result = NULL;
+    } else {
+        web_cancel();
+        char *r = NULL;
+        web_poll(&r);
+        free(r);
+    }
+    task = T_NONE;
+}
+
+/* ================================================================ opening streams off the main thread */
+
+typedef struct {
+    atomic_int refs;         // the thread and the main thread; the last one out frees it
+    atomic_bool cancel, done;
+    VDec *dec;
+    char err[256];
+    char url[4096];
+    StreamReady info;
+} Opener;
+
+static Opener *opener;
+
+static void opener_release(Opener *o) {
+    if (atomic_fetch_sub(&o->refs, 1) != 1) return;
+    vdec_close(o->dec);
+    free(o);
+}
+
+static void *opener_main(void *arg) {
+    Opener *o = arg;
+    o->dec = video_open_decoder(o->url, &o->cancel, o->err, sizeof(o->err));
+    atomic_store(&o->done, true);
+    opener_release(o);
+    return NULL;
+}
+
+static void opener_abandon(void) {
+    if (!opener) return;
+    atomic_store(&opener->cancel, true);
+    opener_release(opener);
+    opener = NULL;
+}
+
+static bool opener_start(const char *url, const StreamReady *info) {
+    opener_abandon();
+    Opener *o = calloc(1, sizeof(*o));
+    if (!o) return false;
+    atomic_init(&o->refs, 2);
+    COPY(o->url, url);
+    o->info = *info;
+    pthread_t th;
+    if (pthread_create(&th, NULL, opener_main, o) != 0) {
+        free(o);
+        return false;
+    }
+    pthread_detach(th);
+    opener = o;
+    return true;
+}
+
+/* ================================================================ operations */
+
+enum { OP_NONE, OP_COURSES, OP_COURSE, OP_PLAY, OP_STREAM };
+
+typedef struct {
+    int kind;
+    bool may_sign_in;
+    int source;              // OP_COURSE: the source being listed; OP_PLAY: the source relisted first
+    bool listed_sources;     // OP_COURSE: the course page was read
+    bool from_cache;         // OP_PLAY: the link came from the stream cache
+    char key[160];           // OP_PLAY: the recording
+    char path[2048];         // OP_STREAM: playback page; OP_PLAY: set once known
+    char title[256];
+    double seconds;          // OP_STREAM: where to continue
+    bool replace;            // OP_STREAM: a tab is waiting for a new link
+} Op;
+
+static Op op, pending;
+static char message[512];
+
+static void say(const char *fmt, const char *arg) {
+    if (!message[0]) snprintf(message, sizeof(message), fmt, arg);
+}
+
+static void op_step(void);
+
+static void op_end(void) {
+    op.kind = OP_NONE;
+    if (pending.kind != OP_NONE) {
+        op = pending;
+        pending.kind = OP_NONE;
+        op_step();
+    }
+}
+
+static void op_start(Op o) {
+    bool playing = op.kind == OP_PLAY || op.kind == OP_STREAM;
+    bool listing = o.kind == OP_COURSES || o.kind == OP_COURSE;
+    if (playing && listing) {   // lists wait for the video
+        pending = o;
+        return;
+    }
+    if (op.kind == OP_COURSE && !listing && CO.course_loading) pending = op;   // continue listing afterwards
+    else if (pending.kind != OP_NONE && listing) pending.kind = OP_NONE;
+    task_cancel();
+    if (op.kind == OP_COURSES) CO.loading = false;
+    if (op.kind == OP_COURSE) {
+        CO.course_loading = false;
+        for (int i = 0; i < CO.nsources; i++) CO.sources[i].loading = false;
+    }
+    if (op.kind == OP_PLAY && o.kind != OP_PLAY) CO.opening[0] = '\0';
+    op = o;
+    op_step();
+}
+
+static Recording *find_rec(const char *key) {
+    for (int i = 0; i < CO.nrecs; i++) if (!strcmp(CO.recs[i].key, key)) return &CO.recs[i];
+    return NULL;
+}
+
+static void start_recman(int source) {
+    CO.sources[source].loading = true;
+    CO.sources[source].failed = false;
+    task_start(T_RECMAN, CO.sources[source].url, "recman_frontend", JS_RECMAN, NULL, op.may_sign_in, 45);
+}
+
+static void start_stream(const char *link) {
+    COPY(CO.opening_step, "Connecting to Webex");
+    task_start(T_STREAM, link, "/recording/", JS_STREAM, NULL, op.may_sign_in, 45);
+}
+
+// Starts the next request of the current operation, or ends it
+static void op_step(void) {
+    switch (op.kind) {
+    case OP_COURSES:
+        CO.loading = true;
+        CO.error[0] = '\0';
+        task_start(T_COURSES, web_at(WEBEEP_PAGE) ? NULL : WEBEEP_HOME, WEBEEP_PAGE, JS_COURSES, NULL, op.may_sign_in, 40);
+        break;
+    case OP_COURSE: {
+        if (CO.open < 0) {
+            op_end();
+            break;
+        }
+        CO.course_loading = true;
+        CO.course_error[0] = '\0';
+        if (!op.listed_sources) {
+            char id[32];
+            snprintf(id, sizeof(id), "%d", CO.courses[CO.open].id);
+            task_start(T_SOURCES, web_at(WEBEEP_PAGE) ? NULL : WEBEEP_HOME, WEBEEP_PAGE, JS_SOURCES, id, op.may_sign_in, 60);
+            break;
+        }
+        while (op.source < CO.nsources && !CO.sources[op.source].url[0]) op.source++;
+        if (op.source < CO.nsources) {
+            start_recman(op.source);
+            break;
+        }
+        CO.course_loading = false;
+        op_end();
+        break;
+    }
+    case OP_PLAY: {
+        Recording *r = find_rec(op.key);
+        if (!r) {
+            say("%s", "The recording is no longer listed");
+            CO.opening[0] = '\0';
+            op_end();
+            break;
+        }
+        StreamEntry *e = op.from_cache ? NULL : find_stream(r->key, NULL);
+        if (e && op.source < 0) {   // played before: straight to its Webex page
+            op.from_cache = true;
+            start_stream(e->path);
+            break;
+        }
+        op.from_cache = false;
+        Source *s = &CO.sources[r->source];
+        if (s->url[0] && op.source < 0 && now_s() - s->listed > LIST_FRESH) {   // RecMan's links have expired
+            op.source = r->source;
+            COPY(CO.opening_step, "Opening the archive");
+            start_recman(r->source);
+            break;
+        }
+        start_stream(r->link);
+        break;
+    }
+    case OP_STREAM:
+        start_stream(op.path);
+        break;
+    default:
+        break;
+    }
+}
+
+static void got_sources(char *text) {
+    Source old[MAX_SOURCES];
+    int nold = CO.nsources;
+    memcpy(old, CO.sources, sizeof(old));
+    Recording *recs = malloc(sizeof(Recording) * MAX_RECS);
+    if (!recs) return;
+    int nrecs = 0;
+
+    CO.nsources = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[4];
+        int n = split(line, f, 4);
+        if (!strcmp(f[0], "S") && n >= 3 && CO.nsources < MAX_SOURCES) {
+            Source *s = &CO.sources[CO.nsources];
+            memset(s, 0, sizeof(*s));
+            COPY(s->title, f[1]);
+            COPY(s->url, f[2]);
+            for (int i = 0; i < nold; i++) {   // keep what was listed before until it is read again
+                if (strcmp(old[i].url, s->url) != 0) continue;
+                s->listed = old[i].listed;
+                for (int j = 0; j < CO.nrecs && nrecs < MAX_RECS; j++) {
+                    if (CO.recs[j].source != i) continue;
+                    recs[nrecs] = CO.recs[j];
+                    recs[nrecs++].source = CO.nsources;
+                }
+            }
+            CO.nsources++;
+        } else if (!strcmp(f[0], "W") && n >= 4 && nrecs < MAX_RECS) {
+            int si = -1;   // direct links are grouped by the course module listing them
+            for (int i = 0; i < CO.nsources; i++) if (!CO.sources[i].url[0] && !strcmp(CO.sources[i].title, f[1])) si = i;
+            if (si < 0) {
+                if (CO.nsources == MAX_SOURCES) continue;
+                si = CO.nsources++;
+                memset(&CO.sources[si], 0, sizeof(Source));
+                COPY(CO.sources[si].title, f[1]);
+            }
+            Recording *r = &recs[nrecs++];
+            memset(r, 0, sizeof(*r));
+            r->source = si;
+            COPY(r->key, f[3]);
+            COPY(r->title, f[2]);
+            COPY(r->link, f[3]);
+            COPY(r->kind, "Webex");
+        }
+    }
+    memcpy(CO.recs, recs, sizeof(Recording) * nrecs);
+    CO.nrecs = nrecs;
+    free(recs);
+}
+
+static void got_recman(int source, char *text) {
+    Recording *recs = malloc(sizeof(Recording) * MAX_RECS);
+    if (!recs) return;
+    int nrecs = 0, at = -1;
+    for (int i = 0; i < CO.nrecs; i++) {   // the other sources' recordings stay in their place
+        if (CO.recs[i].source == source) {
+            if (at < 0) at = nrecs;
+            continue;
+        }
+        recs[nrecs++] = CO.recs[i];
+    }
+    if (at < 0) at = nrecs;
+    Recording *fresh = malloc(sizeof(Recording) * MAX_RECS);
+    if (!fresh) {
+        free(recs);
+        return;
+    }
+    int nfresh = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(text, "\n", &save); line && nfresh < MAX_RECS; line = strtok_r(NULL, "\n", &save)) {
+        char *f[6];
+        if (split(line, f, 6) < 6) continue;
+        Recording *r = &fresh[nfresh++];
+        memset(r, 0, sizeof(*r));
+        r->source = source;
+        COPY(r->date, f[0]);
+        COPY(r->kind, f[1]);
+        COPY(r->title, f[2]);
+        COPY(r->duration, f[3]);
+        COPY(r->size, f[4]);
+        COPY(r->link, f[5]);
+        transfer_key(f[5], r->key, sizeof(r->key));
+    }
+    if (nrecs + nfresh > MAX_RECS) nfresh = MAX_RECS - nrecs;
+    memmove(&recs[at + nfresh], &recs[at], sizeof(Recording) * (nrecs - at));
+    memcpy(&recs[at], fresh, sizeof(Recording) * nfresh);
+    memcpy(CO.recs, recs, sizeof(Recording) * (nrecs + nfresh));
+    CO.nrecs = nrecs + nfresh;
+    free(recs);
+    free(fresh);
+    CO.sources[source].listed = now_s();
+    CO.sources[source].loading = false;
+}
+
+static void got_stream(char *text) {
+    char *f[7];
+    if (split(text, f, 7) < 7) {
+        say("%s", "Webex sent an unexpected answer");
+        CO.opening[0] = '\0';
+        return;
+    }
+    const char *path = f[0], *src = f[1], *name = f[6];
+    bool playable = atoi(f[4]) != 0;
+    if (!playable || !src[0]) {
+        say("%s", "Webex does not allow playing this recording here");
+        CO.opening[0] = '\0';
+        return;
+    }
+    // f[2] (download prevented) and f[3] (download allowed) will decide whether transcribing is offered
+    StreamReady info = { .replace = op.kind == OP_STREAM };
+    COPY(info.path, path);
+    if (op.kind == OP_PLAY) {
+        Recording *r = find_rec(op.key);
+        COPY(info.title, r && r->title[0] ? r->title : name);
+        remember_stream(op.key, path, info.title);
+        double dur = 0, t = courses_position(path, &dur);
+        info.seconds = t > 5 && (dur <= 0 || t < dur - 15) ? t : 0;   // finished ones start again
+    } else {
+        StreamEntry *e = find_stream(NULL, path);
+        COPY(info.title, e ? e->title : name);
+        info.seconds = op.seconds;
+    }
+    COPY(CO.opening_step, "Buffering");
+    if (!opener_start(src, &info)) {
+        say("%s", "Cannot start the video");
+        CO.opening[0] = '\0';
+    }
+}
+
+static void got_result(int kind, WebState st, char *res) {
+    bool ok = st == WEB_DONE;
+    if (st == WEB_SIGN_IN) {
+        CO.need_sign_in = true;
+        if (op.kind == OP_COURSES) CO.loading = false;
+        if (op.kind == OP_COURSE) {
+            CO.course_loading = false;
+            for (int i = 0; i < CO.nsources; i++) CO.sources[i].loading = false;
+        }
+        if (op.kind == OP_PLAY || op.kind == OP_STREAM) {
+            CO.opening[0] = '\0';
+            say("%s", "Sign in to play recordings");
+        }
+        op_end();
+        return;
+    }
+    if (ok) CO.need_sign_in = false;
+    switch (kind) {
+    case T_COURSES:
+        CO.loading = false;
+        if (ok) {
+            char path[2100];
+            cache_path(path, sizeof(path), "courses.tsv");
+            write_file(path, res);
+            parse_courses(res);
+            CO.signed_in = true;
+        } else {
+            snprintf(CO.error, sizeof(CO.error), "%s", res && res[0] ? res : "WeBeep did not answer");
+        }
+        op_end();
+        break;
+    case T_SOURCES:
+        if (!ok) {
+            snprintf(CO.course_error, sizeof(CO.course_error), "%s", res && res[0] ? res : "WeBeep did not answer");
+            CO.course_loading = false;
+            op_end();
+            break;
+        }
+        got_sources(res);
+        save_course();
+        op.listed_sources = true;
+        op.source = 0;
+        op_step();
+        break;
+    case T_RECMAN:
+        if (op.kind == OP_COURSE) {
+            if (ok) got_recman(op.source, res);
+            else {
+                CO.sources[op.source].loading = false;
+                CO.sources[op.source].failed = true;
+                snprintf(CO.course_error, sizeof(CO.course_error), "%s", res && res[0] ? res : "RecMan did not answer");
+            }
+            save_course();
+            op.source++;
+            op_step();
+        } else if (op.kind == OP_PLAY) {
+            if (!ok) {
+                CO.sources[op.source].loading = false;
+                say("RecMan: %s", res && res[0] ? res : "no answer");
+                CO.opening[0] = '\0';
+                op_end();
+                break;
+            }
+            got_recman(op.source, res);
+            save_course();
+            Recording *r = find_rec(op.key);
+            if (!r) {
+                say("%s", "The recording is no longer listed");
+                CO.opening[0] = '\0';
+                op_end();
+                break;
+            }
+            start_stream(r->link);
+        }
+        break;
+    case T_STREAM:
+        if (ok) {
+            web_blank();   // nothing keeps running in the hidden page
+            got_stream(res);
+            op_end();
+        } else if (op.kind == OP_PLAY && op.from_cache) {   // the remembered page is gone: from the list again
+            forget_stream(op.key);
+            op.from_cache = false;
+            op_step();
+        } else {
+            say("Webex: %s", res && res[0] ? res : "no answer");
+            CO.opening[0] = '\0';
+            op_end();
+        }
+        break;
+    }
+}
+
+/* ================================================================ public */
+
+void courses_init(void) {
+    memset(&CO, 0, sizeof(CO));
+    CO.open = -1;
+    fake_dir = getenv("ELECTRA_FAKE_POLIMI");
+    if (fake_dir && !fake_dir[0]) fake_dir = NULL;
+    CO.supported = fake_dir || web_supported();
+    char path[2100];
+    cache_path(path, sizeof(path), "courses.tsv");
+    char *text = read_file(path);
+    if (text) {
+        parse_courses(text);
+        CO.signed_in = true;
+        free(text);
+    }
+    load_streams();
+    load_positions();
+}
+
+void courses_poll(void) {
+    CO.signing_in = !fake_dir && web_signing_in();
+    if (task) {
+        char *res = NULL;
+        WebState st = task_poll(&res);
+        if (st != WEB_BUSY && st != WEB_IDLE) {
+            int kind = task;
+            task = T_NONE;
+            got_result(kind, st, res);
+        }
+        free(res);
+    }
+    if (opener && atomic_load(&opener->done) && !opener->dec) {
+        say("Cannot play the recording: %s", opener->err);
+        CO.opening[0] = '\0';
+        opener_abandon();
+    }
+}
+
+void courses_shutdown(void) {
+    task_cancel();
+    opener_abandon();
+}
+
+void courses_sign_in(void) {
+    CO.need_sign_in = false;
+    op_start((Op){ .kind = OP_COURSES, .may_sign_in = true });
+}
+
+void courses_refresh(bool may_sign_in) {
+    if (op.kind == OP_COURSES) return;
+    op_start((Op){ .kind = OP_COURSES, .may_sign_in = may_sign_in });
+}
+
+void courses_sign_out(void) {
+    task_cancel();
+    opener_abandon();
+    op.kind = pending.kind = OP_NONE;
+    if (!fake_dir) web_sign_out();
+    const char *files[] = { "courses.tsv", "streams.tsv", NULL };
+    char path[2100];
+    for (int i = 0; files[i]; i++) {
+        cache_path(path, sizeof(path), files[i]);
+        remove(path);
+    }
+    for (int i = 0; i < CO.ncourses; i++) {
+        course_file(CO.courses[i].id, path, sizeof(path));
+        remove(path);
+    }
+    // playing positions stay: they are the user's, not the university's
+    static Position keep[MAX_POSITIONS];
+    int nkeep = npositions;
+    memcpy(keep, positions, sizeof(keep));
+    courses_init();
+    memcpy(positions, keep, sizeof(keep));
+    npositions = nkeep;
+}
+
+void courses_open(int i) {
+    if (i < 0 || i >= CO.ncourses) return;
+    if (CO.open != i) {
+        CO.open = i;
+        CO.course_error[0] = '\0';
+        load_course(CO.courses[i].id);
+    }
+    courses_reload();
+}
+
+void courses_reload(void) {
+    if (CO.open < 0) return;
+    op_start((Op){ .kind = OP_COURSE, .may_sign_in = true });
+}
+
+void courses_close(void) {
+    if (op.kind == OP_COURSE) {
+        task_cancel();
+        op.kind = OP_NONE;
+    }
+    if (pending.kind == OP_COURSE) pending.kind = OP_NONE;
+    CO.course_loading = false;
+    CO.open = -1;
+    CO.nsources = CO.nrecs = 0;
+}
+
+void courses_play(const Recording *r) {
+    if (!strcmp(CO.opening, r->key)) return;
+    COPY(CO.opening, r->key);
+    COPY(CO.opening_step, "Opening");
+    opener_abandon();
+    Op o = { .kind = OP_PLAY, .may_sign_in = true, .source = -1 };
+    COPY(o.key, r->key);
+    op_start(o);
+}
+
+void courses_cancel_play(void) {
+    if (op.kind == OP_PLAY) {
+        task_cancel();
+        op_end();
+    }
+    opener_abandon();
+    CO.opening[0] = '\0';
+}
+
+bool courses_is_stream(const char *path) {
+    return strstr(path, ".webex.com/recordingservice/") || (fake_dir && !strncmp(path, "fake://", 7));
+}
+
+static void stream_op(const char *path, double seconds, bool replace) {
+    Op o = { .kind = OP_STREAM, .may_sign_in = !replace, .seconds = seconds, .replace = replace };
+    COPY(o.path, path);
+    if (op.kind == OP_STREAM && !strcmp(op.path, path)) return;
+    op_start(o);
+}
+
+void courses_reopen(const char *path, double seconds) { stream_op(path, seconds, false); }
+void courses_reconnect(const char *path, double seconds) { stream_op(path, seconds, true); }
+
+bool courses_reconnecting(const char *path) {
+    return (op.kind == OP_STREAM && op.replace && !strcmp(op.path, path)) ||
+           (opener && opener->info.replace && !strcmp(opener->info.path, path));
+}
+
+bool courses_take_stream(StreamReady *out) {
+    if (!opener || !atomic_load(&opener->done) || !opener->dec) return false;
+    *out = opener->info;
+    out->dec = opener->dec;
+    opener->dec = NULL;
+    opener_release(opener);
+    opener = NULL;
+    if (!out->replace) CO.opening[0] = '\0';
+    return true;
+}
+
+bool courses_take_message(char *out, int outlen) {
+    if (!message[0]) return false;
+    snprintf(out, outlen, "%s", message);
+    message[0] = '\0';
+    return true;
+}

@@ -12,6 +12,7 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +37,15 @@ struct VDec {
 
     pthread_t thread;
     bool thread_started;
+    atomic_bool abort_io;    // makes blocking network reads return (closing)
+    const atomic_bool *cancel;   // the caller's flag for giving up an open in progress
+    bool network;            // read from a URL: buffers can run dry while data is on its way
     pthread_mutex_t lock;
     pthread_cond_t wake;     // decoder waits here for space, a seek or quit
 
     // ---- protected by lock
     bool quit, eof, seek_req;
+    bool read_error;         // the input failed before its end (a dropped or expired stream)
     double seek_to, drop_before;
     unsigned serial;         // bumped on every seek; stale decoded data is discarded
     unsigned char *frames[VQ];
@@ -247,8 +252,14 @@ static void *decode_main(void *arg) {
             pthread_mutex_unlock(&d->lock);
             continue;
         }
-        if (av_read_frame(d->fmt, pkt) < 0) {
+        int r = av_read_frame(d->fmt, pkt);
+        if (r < 0) {
             read_eof = true;
+            if (r != AVERROR_EOF && !atomic_load(&d->abort_io)) {   // not the end: the stream broke
+                pthread_mutex_lock(&d->lock);
+                d->read_error = true;
+                pthread_mutex_unlock(&d->lock);
+            }
             continue;
         }
         if (pkt->stream_index == d->vidx) {
@@ -271,7 +282,20 @@ static void *decode_main(void *arg) {
 
 /* ---------------------------------------------------------------- public API */
 
-VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) {
+// FFmpeg polls this during blocking I/O: non-zero aborts the read
+static int interrupt_cb(void *arg) {
+    VDec *d = arg;
+    return atomic_load(&d->abort_io) || (d->cancel && atomic_load(d->cancel));
+}
+
+static bool is_url(const char *path) {
+    const char *p = strstr(path, "://");
+    return p && strncmp(path, "file://", 7) != 0;
+}
+
+VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) { return vdec_open_cancellable(path, audio_rate, NULL, err, errlen); }
+
+VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool *cancel, char *err, int errlen) {
     av_log_set_level(AV_LOG_ERROR);
     VDec *d = calloc(1, sizeof(*d));
     if (!d) return NULL;
@@ -282,7 +306,24 @@ VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) {
     pthread_cond_init(&d->wake, NULL);
     const char *why = NULL;
 
-    if (avformat_open_input(&d->fmt, path, NULL, NULL) < 0) { why = "cannot open file"; goto fail; }
+    d->cancel = cancel;
+    d->network = is_url(path);
+    d->fmt = avformat_alloc_context();
+    if (!d->fmt) { why = "out of memory"; goto fail; }
+    d->fmt->interrupt_callback = (AVIOInterruptCB){ interrupt_cb, d };
+    AVDictionary *opts = NULL;
+    if (d->network) {
+        av_dict_set(&opts, "reconnect", "1", 0);             // resume after a dropped connection
+        av_dict_set(&opts, "reconnect_on_network_error", "1", 0);
+        av_dict_set(&opts, "reconnect_delay_max", "4", 0);
+        av_dict_set(&opts, "rw_timeout", "20000000", 0);     // µs without data before a read fails
+    }
+    int r = avformat_open_input(&d->fmt, path, NULL, &opts);
+    av_dict_free(&opts);
+    if (r < 0) {
+        why = interrupt_cb(d) ? "cancelled" : (d->network ? "cannot connect to the stream" : "cannot open file");
+        goto fail;
+    }
     if (avformat_find_stream_info(d->fmt, NULL) < 0) { why = "cannot read stream info"; goto fail; }
     d->vidx = av_find_best_stream(d->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (d->vidx < 0) { why = "no video stream"; goto fail; }
@@ -322,6 +363,8 @@ VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) {
         }
     }
 
+    if (d->cancel && atomic_load(d->cancel)) { why = "cancelled"; goto fail; }
+    d->cancel = NULL;   // the caller's flag only covers the open
     if (pthread_create(&d->thread, NULL, decode_main, d) != 0) { why = "cannot start decoder thread"; goto fail; }
     d->thread_started = true;
     return d;
@@ -334,6 +377,7 @@ fail:
 
 void vdec_close(VDec *d) {
     if (!d) return;
+    atomic_store(&d->abort_io, true);   // a network read in progress returns now
     if (d->thread_started) {
         pthread_mutex_lock(&d->lock);
         d->quit = true;
@@ -548,13 +592,29 @@ void vdec_seek(VDec *d, double t) {
     d->stretch_reset = true;
     d->stretch_lag = 0;
     d->eof = false;
+    d->read_error = false;
     pthread_cond_broadcast(&d->wake);
     pthread_mutex_unlock(&d->lock);
 }
 
 bool vdec_finished(VDec *d) {
     pthread_mutex_lock(&d->lock);
-    bool done = d->eof && d->vq_count == 0 && d->ring_count == 0;
+    bool done = d->eof && !d->read_error && d->vq_count == 0 && d->ring_count == 0;   // a broken stream has not ended
     pthread_mutex_unlock(&d->lock);
     return done;
+}
+
+bool vdec_starved(VDec *d) {
+    if (!d->network) return false;   // files are read faster than they play
+    pthread_mutex_lock(&d->lock);
+    bool dry = (!d->eof || d->read_error) && d->vq_count == 0 && (!d->actx || d->ring_count == 0);
+    pthread_mutex_unlock(&d->lock);
+    return dry;
+}
+
+bool vdec_failed(VDec *d) {
+    pthread_mutex_lock(&d->lock);
+    bool f = d->read_error;
+    pthread_mutex_unlock(&d->lock);
+    return f;
 }

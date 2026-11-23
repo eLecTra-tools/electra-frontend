@@ -6,11 +6,15 @@
 #ifndef ELECTRA_VDEC_H
 #define ELECTRA_VDEC_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 
 typedef struct VDec VDec;
 
+// path may be a file or a URL (http/https streams: reconnects, and reads give up after 20 s)
 VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen);
+// The same; setting *cancel from another thread makes an open in progress fail at once
+VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool *cancel, char *err, int errlen);
 void vdec_close(VDec *d);
 
 int vdec_width(const VDec *d);
@@ -37,5 +41,7 @@ bool vdec_audio_clock(VDec *d, double *t);
 
 void vdec_seek(VDec *d, double t);
 bool vdec_finished(VDec *d);   // decoder reached the end and every buffer is drained
+bool vdec_starved(VDec *d);    // a stream with nothing decoded: waiting for the network (or a new link)
+bool vdec_failed(VDec *d);     // the input broke before its end (network error, expired link)
 
 #endif

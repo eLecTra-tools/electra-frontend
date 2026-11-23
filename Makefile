@@ -14,9 +14,12 @@
 
 CC      ?= cc
 TARGET  := electra-gui
-SRC     := $(wildcard src/*.c)
-OBJ     := $(SRC:src/%.c=build/%.o)
 UNAME_S := $(shell uname -s)
+SRC     := $(wildcard src/*.c)
+ifeq ($(UNAME_S),Darwin)
+    SRC += $(wildcard src/*.m)   # Objective-C: WebKit (web_mac.m)
+endif
+OBJ     := $(patsubst src/%,build/%.o,$(basename $(SRC)))
 
 WARN    := -Wall -Wextra -Wno-unused-parameter
 CFLAGS  += -std=gnu11 -O2 $(WARN) -MMD -MP
@@ -26,7 +29,7 @@ ifeq ($(UNAME_S),Darwin)
     BREW     := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
     INCLUDES := -I$(BREW)/include
     LDFLAGS  += -L$(BREW)/lib
-    LDLIBS   += -lraylib -lmupdf $(FFLIBS) -framework Cocoa -framework IOKit -framework OpenGL -framework CoreVideo
+    LDLIBS   += -lraylib -lmupdf $(FFLIBS) -framework Cocoa -framework IOKit -framework OpenGL -framework CoreVideo -framework WebKit
 else
     INCLUDES := $(shell pkg-config --cflags raylib libavformat 2>/dev/null)
     LDLIBS   += $(shell pkg-config --libs raylib 2>/dev/null || echo -lraylib) -lmupdf -lmupdf-third $(FFLIBS) -lm -lpthread -ldl
@@ -43,6 +46,9 @@ $(TARGET): $(OBJ)
 build/%.o: src/%.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+build/%.o: src/%.m | build
+	$(CC) $(filter-out -std=gnu11,$(CFLAGS)) -fobjc-arc -c -o $@ $<
+
 build build/asan build/tsan:
 	mkdir -p $@
 
@@ -58,9 +64,11 @@ install: $(TARGET)
 define san_app
 build/$(1)/%.o: src/%.c | build/$(1)
 	$$(CC) -std=gnu11 -g -O1 -fno-omit-frame-pointer $$(WARN) $$(INCLUDES) $$(SAN_$(1)) -MMD -MP -c -o $$@ $$<
-$(TARGET)-$(1): $$(SRC:src/%.c=build/$(1)/%.o)
+build/$(1)/%.o: src/%.m | build/$(1)
+	$$(CC) -g -O1 -fno-omit-frame-pointer -fobjc-arc $$(WARN) $$(INCLUDES) $$(SAN_$(1)) -MMD -MP -c -o $$@ $$<
+$(TARGET)-$(1): $$(patsubst src/%,build/$(1)/%.o,$$(basename $$(SRC)))
 	$$(CC) $$(LDFLAGS) $$(SAN_$(1)) -o $$@ $$^ $$(LDLIBS)
--include $$(SRC:src/%.c=build/$(1)/%.d)
+-include $$(patsubst src/%,build/$(1)/%.d,$$(basename $$(SRC)))
 endef
 $(eval $(call san_app,asan))
 $(eval $(call san_app,tsan))
@@ -117,6 +125,7 @@ $(FIXTURES): tests/make_fixtures.sh | build
 # The app runs inside build/fixtures with its own config dir, so your settings are untouched
 define gui_test
 	cd build/fixtures && rm -rf out config && $(SAN_ENV) XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
+	    ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi \
 	    $(CURDIR)/$(1) --script $(CURDIR)/tests/gui_smoke.ectl
 	@echo "screenshots: build/fixtures/shot_*.png"
 endef

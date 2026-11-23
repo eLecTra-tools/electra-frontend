@@ -3,6 +3,7 @@
 #define ELECTRA_VIDEO_H
 
 #include "raylib.h"
+#include "vdec.h"
 #include <stdbool.h>
 
 typedef struct Video Video;
@@ -12,6 +13,12 @@ void video_audio_init(void);
 void video_audio_shutdown(void);
 
 Video *video_open(const char *path, char *err, int errlen);
+// Opening in two steps, for streams: the decoder (slow, any thread), then the Video (main thread).
+// `path` identifies the video (history, tabs); the decoder may read from a different, temporary URL.
+VDec *video_open_decoder(const char *url, const atomic_bool *cancel, char *err, int errlen);
+Video *video_wrap(VDec *dec, const char *path, const char *title);
+// Continues the same video from another decoder (a stream reopened with a fresh link) at t
+void video_replace_decoder(Video *v, VDec *dec, double t);
 void video_close(Video *v);
 
 void video_update(Video *v);   // every frame, for every open video
@@ -25,6 +32,8 @@ double video_time(const Video *v);
 double video_duration(const Video *v);
 bool video_playing(const Video *v);
 bool video_seeking(const Video *v);   // waiting for the first frame after a seek
+bool video_buffering(const Video *v); // a stream is waiting for the network
+bool video_failed(const Video *v);    // a stream broke (network error or expired link)
 bool video_has_audio(const Video *v);
 
 void video_play(Video *v);

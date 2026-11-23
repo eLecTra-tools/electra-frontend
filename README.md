@@ -8,6 +8,12 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
+- **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
+  credentials, on the university's own page in a small window), then browse your WeBeep courses by
+  academic year and each course's recordings (from RecMan and Webex links on the course page). A
+  recording streams into a player tab without being downloaded and resumes where you left it; an
+  expired Webex link is renewed on its own. The sign-in stays in eLecTra's own browser data until you
+  sign out; lists and positions are cached in the config folder (`polimi/`).
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh
@@ -38,6 +44,8 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
+| `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |
+| `view library\|new\|courses` | switch views (`Cmd+1` `Cmd+2` `Cmd+3`); `courses.*` keys describe the Courses view |
 | `screenshot <png>` | what is on screen |
 | `expect <key> <op> <value>` | assertion (`== != < <= > >= ~`) |
 
