@@ -241,6 +241,7 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "zoom")) return OUT("%.4f", pdf_zoom(t->pdf));
             if (!strcmp(k, "fit")) return OUT("%s", pdf_is_fit_width(t->pdf) ? "true" : "false");
             if (!strcmp(k, "scroll")) return OUT("%.1f", pdf_scroll(t->pdf));
+            if (!strcmp(k, "scroll_x")) return OUT("%.1f", pdf_scroll_x(t->pdf));
         } else {
             if (!strcmp(k, "time")) return OUT("%.3f", video_time(t->video));
             if (!strcmp(k, "duration")) return OUT("%.3f", video_duration(t->video));
@@ -440,8 +441,10 @@ static int c_pinch(SB *out) {
     if (P.phase == 0) {
         double amount, x, y;
         if (!parse_double(arg(1), &amount)) return fail(out, "usage: pinch <amount> [x y]   (0.1 zooms in 10%, -0.1 out)");
+        // like a trackpad, the pinch happens where the pointer is (or at x y, or the view center)
         Rectangle m = main_center_rect();
-        P.target = (Vector2){ m.x + m.width / 2, m.y + m.height / 2 };
+        P.target = inp_mouse();
+        if (!CheckCollisionPointRec(P.target, m)) P.target = (Vector2){ m.x + m.width / 2, m.y + m.height / 2 };
         if (P.argc == 4 && parse_double(arg(2), &x) && parse_double(arg(3), &y)) P.target = (Vector2){ (float)x, (float)y };
         inp_inject_magnify(P.target, (float)amount);
         P.phase = 1;
@@ -890,7 +893,7 @@ static const struct {
     { "move", c_move, "move <label> | <x> <y>     hover (tooltips appear)" },
     { "drag", c_drag, "drag <x1> <y1> <x2> <y2>" },
     { "scroll", c_scroll, "scroll [notches] [x y]     mouse wheel (40 pt per notch), negative scrolls down" },
-    { "pinch", c_pinch, "pinch <amount> [x y]       trackpad pinch: 0.1 zooms in 10%" },
+    { "pinch", c_pinch, "pinch <amount> [x y]       trackpad pinch at the pointer (or x y): 0.1 zooms in 10%" },
     { "key", c_key, "key <name> [cmd] [shift] [alt]" },
     { "type", c_type, "type <text>                into the focused field" },
     { "view", c_view, "view library|new" },

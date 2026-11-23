@@ -28,6 +28,7 @@ int pdf_current_page(const PdfDoc *d);   // 0-based
 float pdf_zoom(const PdfDoc *d);
 bool pdf_is_fit_width(const PdfDoc *d);
 float pdf_scroll(const PdfDoc *d);
+float pdf_scroll_x(const PdfDoc *d);
 
 void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
 void pdf_set_scroll(PdfDoc *d, float scroll);

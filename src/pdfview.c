@@ -64,6 +64,7 @@ struct PdfDoc {
     int pending_page;
     int current;
     double zoom_changed;
+    Rectangle view_area;     // where the document was drawn last frame (anchors toolbar/key zoom)
     bool dragging_bar;
     float drag_off;
     PdfLinkInfo vis[MAX_VISIBLE_LINKS];
@@ -226,6 +227,7 @@ int pdf_current_page(const PdfDoc *d) { return d->current; }
 float pdf_zoom(const PdfDoc *d) { return d->zoom; }
 bool pdf_is_fit_width(const PdfDoc *d) { return d->fit; }
 float pdf_scroll(const PdfDoc *d) { return d->scroll; }
+float pdf_scroll_x(const PdfDoc *d) { return d->scroll_x; }
 void pdf_goto_page(PdfDoc *d, int page) { d->pending_page = page; }
 void pdf_set_scroll(PdfDoc *d, float scroll) {
     d->scroll = scroll;
@@ -243,17 +245,39 @@ bool pdf_busy(const PdfDoc *d) { return d->busy || d->animating || d->elastic; }
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-void pdf_zoom_by(PdfDoc *d, float factor) {
+static void layout(PdfDoc *d);
+
+// Zooms keeping the document point under p (screen coordinates) fixed on screen
+static void zoom_at(PdfDoc *d, Rectangle area, Vector2 p, float zoom) {
+    float z0 = d->zoom, z1 = clampf(zoom, MIN_ZOOM, MAX_ZOOM);
     d->fit = false;
-    d->zoom = clampf(d->zoom * factor, MIN_ZOOM, MAX_ZOOM);
     d->zoom_changed = GetTime();
+    if (z1 == z0) return;
+
+    // vertically: the page under the point and the offset inside it, in page points (gaps don't scale)
+    float y = d->scroll + (p.y - area.y);
+    int i = 0;
+    while (i + 1 < d->npages && d->offs[i + 1] <= y) i++;
+    float py = (y - d->offs[i]) / z0;
+    // horizontally: the point relative to the page column, in page points
+    float cw0 = d->max_w * z0 + 2 * PAGE_PAD;
+    float xb0 = area.x + (cw0 < area.width ? (area.width - cw0) / 2 : -d->scroll_x);
+    float px = (p.x - xb0 - PAGE_PAD) / z0;
+
+    d->zoom = z1;
+    layout(d);
+    d->scroll = d->offs[i] + py * z1 - (p.y - area.y);
+    d->scroll_x = PAGE_PAD + px * z1 - (p.x - area.x);   // clamped (or centered) when drawing
+    d->elastic = d->animating = false;
 }
 
-void pdf_set_zoom(PdfDoc *d, float zoom) {
-    d->fit = false;
-    d->zoom = clampf(zoom, MIN_ZOOM, MAX_ZOOM);
-    d->zoom_changed = GetTime();
+static Vector2 view_center(const PdfDoc *d) {
+    return (Vector2){ d->view_area.x + d->view_area.width / 2, d->view_area.y + d->view_area.height / 2 };
 }
+
+void pdf_zoom_by(PdfDoc *d, float factor) { zoom_at(d, d->view_area, view_center(d), d->zoom * factor); }
+
+void pdf_set_zoom(PdfDoc *d, float zoom) { zoom_at(d, d->view_area, view_center(d), zoom); }
 
 void pdf_fit_width(PdfDoc *d) {
     d->fit = true;
@@ -435,6 +459,7 @@ static void layout(PdfDoc *d) {
 }
 
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
+    d->view_area = area;
     PdfViewResult res = { .hover_page = -1 };
     Vector2 mouse = inp_mouse();
     bool hover = input && CheckCollisionPointRec(mouse, area);
@@ -466,14 +491,8 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         float pinch = inp_magnify();
         bool mod = inp_mod();
         if (pinch != 0 || (mod && wheel.y != 0)) {   // pinch, or Cmd + wheel: zoom around the pointer
-            float anchor = mouse.y - area.y;
-            float frac = (d->scroll + anchor) / d->total_h;
-            pdf_zoom_by(d, pinch != 0 ? 1.0f + pinch : 1.0f + wheel.y * 0.002f);
-            layout(d);
-            d->scroll = frac * d->total_h - anchor;
+            zoom_at(d, area, mouse, d->zoom * (pinch != 0 ? 1.0f + pinch : 1.0f + wheel.y * 0.002f));
             max_scroll = fmaxf(0, d->total_h - area.height);
-            d->elastic = false;
-            d->animating = false;
         } else if (wheel.x != 0 || wheel.y != 0) {
             float dy = -wheel.y;
             d->elastic = inp_scroll_precise();

@@ -23,10 +23,15 @@ expect active.scroll == 0
 scroll -2
 idle
 expect active.scroll == 80
-pinch 0.25
+# pinch zooms around the pointer: the link under it stays under it
+move "link:player.html"
+pinch 0.5
 idle
 expect active.fit == false
-expect active.zoom > 1.9
+expect active.zoom > 2.3
+expect active.scroll_x > 100
+wait 600
+expect tooltip ~ "Play recording"
 zoom fit
 key pagedown
 idle
