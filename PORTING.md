@@ -1,0 +1,115 @@
+# Cross-platform status
+
+The GUI is developed and tested on macOS. This file tracks everything that is macOS-only, POSIX-only,
+or untested elsewhere, so it can be ported later. **Keep it updated** whenever platform-specific code
+is added or a gap is closed.
+
+Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but never built or tested
+
+## Summary
+
+| Area | macOS | Linux | Windows |
+|---|---|---|---|
+| Build (Makefile) | ✅ | ❔ | ❌ |
+| Running electra (job runner) | ✅ | ❔ | ❌ |
+| Scripting socket (`--listen` / `--send`) | ✅ | ❔ | ❌ |
+| File dialogs | ✅ | ⚠️ zenity | ❌ |
+| Open externally / play at timestamp | ✅ | ❔ | ⚠️ no seek |
+| Trackpad scrolling, rubber band, pinch | ✅ | ⚠️ | ⚠️ |
+| Title bar styling | ✅ | ❌ | ❌ |
+| Fonts | ✅ | ⚠️ | ❌ |
+| Threads (decoder, page renderer) | ✅ | ❔ | ❌ |
+| Paths, config dir | ✅ | ❔ | ❌ |
+| Tests and fixtures | ✅ | ❔ | ❌ |
+
+The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs WSL or a port of its own.
+
+## Details
+
+### Build — `Makefile`
+- Only `Darwin` (Homebrew prefix) and a generic Linux branch (`pkg-config raylib`, `-lmupdf -lmupdf-third`)
+  exist. The Linux branch has never been run; distro MuPDF packaging differs (some need
+  `-lmupdf-third`, some don't, some lack it entirely).
+- No Windows toolchain (MSVC or MinGW). It needs raylib, MuPDF and FFmpeg builds plus a pthreads
+  replacement (see Threads).
+- The sanitizer targets assume clang or gcc flags; `-fsanitize=thread` isn't available with MSVC.
+
+### Job runner — `src/runner.c`
+- POSIX only: `fork`/`execv` through `$SHELL -lc`, `pipe` plus non-blocking `fcntl`, `setpgid`, and
+  `kill(-pgid, SIGTERM/SIGKILL)` to cancel the whole pipeline (whisper, claude, ...), `waitpid`.
+- Windows: stubbed (`runner_start` returns "not supported, use WSL"). A port needs `CreateProcess`
+  with redirected pipes, a Job Object to kill the process tree, and an overlapped or threaded pipe reader.
+
+### Scripting control channel — `src/control.c`
+- Unix domain sockets (`AF_UNIX`, `sockaddr_un`, 104-byte path limit on macOS), `chmod 0600`,
+  `unlink`, default path `/tmp/electra-gui-<getuid()>.sock`.
+- Non-blocking stdin with `fcntl(STDIN_FILENO, O_NONBLOCK)` for `--script -`.
+- Windows: named pipes (`\\.\pipe\electra-gui-<user>`) or AF_UNIX through Winsock (Windows 10+).
+  Stdin polling needs `PeekNamedPipe` or a reader thread.
+
+### File dialogs — `src/platform.c` (`plat_dialog_*`)
+- macOS: `osascript` (`choose folder` / `choose file`), run on a background thread with `popen`.
+- Linux: `zenity` only. Missing: `kdialog` fallback, the XDG desktop portal, and a message when no
+  dialog tool exists (the buttons currently just do nothing).
+- Windows: stubbed (`plat_dialog_open` returns false). Needs `IFileOpenDialog` (multi-select,
+  folder picking).
+
+### Opening files and videos externally — `src/platform.c`
+- `plat_open`: `open` (macOS), `xdg-open` (Linux), `ShellExecuteA` (Windows; ANSI, so non-ASCII paths break).
+- `plat_play_video` (seek to timestamp): mpv from `PATH`, then hard-coded
+  `/Applications/IINA.app/...` and `/Applications/VLC.app/...`. On Linux only mpv and `vlc` from
+  `PATH` apply (untested). Windows opens the file without seeking.
+- Spawning uses a double `fork` + `execvp` (POSIX).
+
+### Gestures and scrolling — `src/platform.c` (`plat_gestures_*`), `src/input.c`
+- macOS: AppKit local event monitor through the Objective-C runtime and a C block (needs clang
+  `-fblocks`, the default on Apple). It provides exact point deltas, momentum phases (for the rubber
+  band) and pinch.
+- Elsewhere: falls back to raylib's wheel × 40 pt per notch. No precise/trackpad detection, so no
+  rubber band, and no pinch zoom (Ctrl + wheel still zooms). Linux trackpads (libinput/Wayland) send
+  smooth deltas that GLFW reports in different units, so speed needs tuning there.
+- Frame pacing relies on vsync (`SetTargetFPS(0)` during gestures); this is fine on macOS. On Linux
+  without a compositor and on some Windows drivers, vsync may not throttle.
+
+### Window chrome — `src/platform.c` (`plat_style_titlebar`)
+- macOS: transparent title bar with the app background color and the dark appearance, through
+  `NSWindow` calls. Other platforms: no-op, so the default light or dark system title bar shows.
+  Windows 10+ could use `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE / DWMWA_CAPTION_COLOR)`.
+
+### Fonts — `src/ui.c`
+- The search list is SF Pro / SF Mono (user and system font dirs), `/System/Library/Fonts/SFNS*.ttf`,
+  and Arial/Courier from `/System/Library/Fonts/Supplemental`, then DejaVu paths (Debian/Ubuntu
+  layout only) and finally the raylib default font.
+- Missing: fontconfig lookup on Linux; `C:\Windows\Fonts\segoeui.ttf` / `consola.ttf` on Windows.
+- `~` is expanded with `$HOME`.
+
+### Threads — `src/vdec.c`, `src/video.c`, `src/pdfview.c`, `src/platform.c`
+- pthreads: mutexes, condition variables, `pthread_create` and `pthread_join`. MuPDF locking is also
+  implemented with pthread mutexes. Portable to Linux. Windows needs winpthreads (MinGW), C11
+  `<threads.h>`, or a small wrapper over SRW locks and condition variables.
+- Tests use `usleep` and `<stdatomic.h>`.
+
+### Paths and filesystem — `src/main.c`, `src/commands.c`, `src/links.c`, `src/platform.c`
+- `/` as the only separator (`base_name`, `strip_slash`, "absolute means starts with `/`" in
+  `make_abs`/`abs_path`), `~` expansion via `$HOME`, `realpath`, `getcwd`, `opendir`/`readdir`,
+  `mkdir(path, 0755)`, `access`.
+- Link parsing assumes `file:///absolute/path` URIs. Windows needs `file:///C:/...` handling and
+  drive letters.
+- Config dir: `$XDG_CONFIG_HOME/eLecTra` or `~/.config/eLecTra` (shared with electra's own config).
+  Windows would use `%APPDATA%\eLecTra`.
+- `strcasecmp`/`strcasestr` (POSIX/BSD; not in MSVC).
+
+### Keyboard shortcuts and labels — `src/input.c`, `src/main.c`
+- `inp_mod()` accepts Cmd (Super) or Ctrl, so shortcuts work everywhere. But tooltips are written for
+  macOS ("Cmd+\", "Cmd+["), and Super is reserved by most Linux desktops: show "Ctrl" off macOS.
+
+### Video playback — `src/vdec.c`, `src/video.c`
+- FFmpeg and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
+  (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
+
+### Tests — `tests/`, `Makefile`
+- `tests/fake_electra.sh` and `tests/make_fixtures.sh` are bash; fixtures need `ffmpeg` and `pdflatex`
+  on `PATH`.
+- The end-to-end GUI tests need a display. macOS works from a normal terminal; Linux CI would need
+  Xvfb (or a Wayland headless compositor) plus an audio sink.
+- `screencapture` is only used for manual checks (title bar); it needs Screen Recording permission.

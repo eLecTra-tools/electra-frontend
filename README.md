@@ -53,3 +53,7 @@ make test-gui-tsan
 ```
 
 The GUI tests run in `build/fixtures` with their own config dir, and leave screenshots there.
+
+## Platforms
+
+Developed and tested on macOS. Everything that is not yet cross-platform is tracked in [PORTING.md](PORTING.md).
