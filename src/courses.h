@@ -159,6 +159,11 @@ typedef struct {
 } CourseFileReady;
 bool courses_take_file(CourseFileReady *out);
 
+// Notes written from recordings: each transcription's PDF is remembered (kept on sign-out)
+void courses_note_made(const char *video, const char *pdf);   // a transcription of video wrote pdf
+void courses_recording_base(const Recording *r, char *out, int outlen);   // its file name, no extension
+int courses_notes_of(const Recording *r, char (*out)[2048], int max);    // existing PDFs, latest first
+
 // Playing positions of streams
 const char *courses_stream_of(const Recording *r);   // its playback path, if it was played before
 double courses_position(const char *path, double *duration);   // 0 when never played

@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <time.h>
 
 static float list_scroll, course_scroll, files_scroll;
@@ -167,15 +169,135 @@ static void draw_course_list(Rectangle r, float top) {
     EndScissorMode();
 }
 
-// The notes electra wrote for a downloaded recording: <output folder>/<file name>.pdf
-static bool notes_of(const Recording *rec, char *out, int outlen) {
-    if (!A.output[0]) return false;
-    char video[2048];
-    courses_recording_path(rec, video, sizeof(video));
-    const char *base = strrchr(video, '/');
-    base = base ? base + 1 : video;
-    snprintf(out, outlen, "%s/%.*s.pdf", A.output, (int)(strlen(base) - 4), base);
-    return FileExists(out);
+/* ---- the notes of a recording */
+
+#define MAX_NOTES 8
+typedef char NotePath[2048];
+
+static void add_unique(NotePath *out, int *n, const char *path) {
+    char real[PATH_MAX];
+    if (*n >= MAX_NOTES || !realpath(path, real)) return;
+    for (int k = 0; k < *n; k++) if (!strcmp(out[k], real)) return;
+    snprintf(out[(*n)++], sizeof(NotePath), "%s", real);
+}
+
+// Every notes PDF made from a recording, the latest first: those eLecTra remembers writing, then
+// any with its file name in the course's Notes folder, the form's output folder or the Library
+static int notes_of(const Recording *rec, NotePath *out) {
+    int n = courses_notes_of(rec, out, MAX_NOTES);
+    char base[400], cand[2600];
+    courses_recording_base(rec, base, sizeof(base));
+    if (A.output[0]) {
+        snprintf(cand, sizeof(cand), "%s/%s.pdf", A.output, base);
+        add_unique(out, &n, cand);
+    }
+    snprintf(cand, sizeof(cand), "%s.pdf", base);
+    for (int i = 0; i < A.nlib; i++) {
+        const char *b = strrchr(A.lib[i].path, '/');
+        if (b && !strcmp(b + 1, cand)) add_unique(out, &n, A.lib[i].path);
+    }
+    return n;
+}
+
+// "~/uni/anndl/Notes", for a notes file
+static void folder_of(const char *path, char *out, int outlen) {
+    const char *home = getenv("HOME"), *slash = strrchr(path, '/');
+    int len = slash ? (int)(slash - path) : (int)strlen(path);
+    size_t hl = home ? strlen(home) : 0;
+    if (hl && (size_t)len >= hl && !strncmp(path, home, hl) && (path[hl] == '/' || (size_t)len == hl))
+        snprintf(out, outlen, "~%.*s", len - (int)hl, path + hl);
+    else snprintf(out, outlen, "%.*s", len, path);
+}
+
+// The list of a recording's notes, open under its button
+static char menu_key[160];      // its recording, "" when closed
+static Rectangle menu_button;   // the button, as drawn this frame
+static bool menu_seen;          // the button was drawn this frame (its row is on screen)
+
+static void draw_notes_menu(Rectangle view) {
+    if (!menu_key[0]) return;
+    Recording *rec = NULL;
+    for (int i = 0; i < CO.nrecs && !rec; i++) if (!strcmp(CO.recs[i].key, menu_key)) rec = &CO.recs[i];
+    NotePath paths[MAX_NOTES];
+    int n = rec && menu_seen ? notes_of(rec, paths) : 0;
+    if (n < 2 || inp_key_pressed(KEY_ESCAPE)) {
+        menu_key[0] = '\0';
+        return;
+    }
+    const float item_h = 48, w = fminf(460, view.width - 40);
+    Rectangle box = { menu_button.x + menu_button.width - w, menu_button.y + menu_button.height + 6, w, n * item_h + 12 };
+    if (box.y + box.height > view.y + view.height) box.y = menu_button.y - 6 - box.height;
+    if (box.x < view.x + 8) box.x = view.x + 8;
+    if (inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(box) && !ui_hover(menu_button)) {
+        menu_key[0] = '\0';
+        return;
+    }
+    ui_rounded((Rectangle){ box.x - 1, box.y - 1, box.width + 2, box.height + 2 }, 0.06f, T.border);
+    ui_rounded(box, 0.06f, T.panel);
+    for (int i = 0; i < n; i++) {
+        Rectangle it = { box.x + 6, box.y + 6 + i * item_h, box.width - 12, item_h };
+        bool hover = ui_hover(it);
+        if (hover) {
+            ui_rounded(it, 0.15f, T.surface_hi);
+            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        }
+        ui_icon(ICON_DOC, (Rectangle){ it.x + 10, it.y + 16, 16, 16 }, hover ? T.accent : T.muted);
+        char folder[2048], name[64], shown[2100];
+        folder_of(paths[i], folder, sizeof(folder));
+        struct stat st;
+        name[0] = '\0';
+        if (stat(paths[i], &st) == 0) strftime(name, sizeof(name), "Written %d %b %Y, %H:%M", localtime(&st.st_mtime));
+        ui_ellipsize(F.ui, folder, it.width - 46, shown, sizeof(shown));
+        ui_text(F.ui, shown, it.x + 36, it.y + 6, T.text);
+        ui_text(F.small, name, it.x + 36, it.y + 27, T.muted);
+        char label[2200];
+        snprintf(label, sizeof(label), "Notes in %s", folder);
+        if (ui_clicked(it, label)) {
+            menu_key[0] = '\0';
+            app_open(paths[i], -1, -1, true);
+            return;
+        }
+    }
+}
+
+// The notes button of a recording row, when it has notes: opens them, or the list of them.
+// Returns the width taken from the right.
+static float notes_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
+    NotePath paths[MAX_NOTES];
+    int n = notes_of(rec, paths);
+    *on_button = false;
+    if (!n) return 0;
+    Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
+    *on_button = ui_hover(btn);
+    char name[320], tip[2200], folder[2048];
+    snprintf(name, sizeof(name), "Open the notes: %s", rec->title);
+    folder_of(paths[0], folder, sizeof(folder));
+    if (n == 1) snprintf(tip, sizeof(tip), "Open the notes (in %s)", folder);
+    else snprintf(tip, sizeof(tip), "%d transcriptions: choose the notes to open", n);
+    bool open = !strcmp(menu_key, rec->key);
+    if (open) {
+        menu_button = btn;
+        menu_seen = true;
+        ui_rounded(btn, 0.3f, T.accent_soft);
+    }
+    if (ui_icon_button(btn, ICON_DOC, name, visible)) {
+        if (n == 1) app_open(paths[0], -1, -1, true);
+        else if (open) menu_key[0] = '\0';
+        else {
+            snprintf(menu_key, sizeof(menu_key), "%s", rec->key);
+            menu_button = btn;
+            menu_seen = true;
+        }
+    }
+    if (*on_button && !open) ui_tooltip(tip);
+    if (n > 1) {   // how many
+        char count[8];
+        snprintf(count, sizeof(count), "%d", n);
+        Vector2 c = { btn.x + btn.width - 3, btn.y + 5 };
+        ui_circle(c, 7, T.accent);
+        ui_text_in(F.tiny, count, (Rectangle){ c.x - 7, c.y - 8, 14, 16 }, 1, WHITE);
+    }
+    return 38;
 }
 
 // The transcription end of a recording row: a button, or how far its download is. Returns the
@@ -200,11 +322,8 @@ static float transcribe_action(Rectangle it, float right, const Recording *rec, 
     }
     Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
     *on_button = ui_hover(btn);
-    char tip[320], notes[2048];
-    if (st == REC_LOCAL && notes_of(rec, notes, sizeof(notes))) {
-        snprintf(tip, sizeof(tip), "Open the notes: %s", rec->title);
-        if (ui_icon_button(btn, ICON_DOC, tip, visible)) app_open(notes, -1, -1, true);
-    } else if (st == REC_NO_DOWNLOAD) {
+    char tip[320];
+    if (st == REC_NO_DOWNLOAD) {
         snprintf(tip, sizeof(tip), "Cannot transcribe: the teacher turned off downloads of %s", rec->title);
         ui_icon_button(btn, ICON_SPARK, tip, false);
         if (*on_button) ui_tooltip("The teacher turned off downloads of this recording, so it cannot be transcribed");
@@ -228,8 +347,10 @@ static bool recording_row(Rectangle it, const Recording *rec, bool hover, bool v
 
     float x = it.x + 54, right = it.x + it.width - 14;
     // right side: transcription, duration, then the playing position
-    bool on_button;
+    bool on_button, on_notes;
     right -= transcribe_action(it, right + 6, rec, visible, &on_button);
+    right -= notes_action(it, right + 6, rec, visible, &on_notes);
+    on_button = on_button || on_notes;
     char buf[96];
     if (rec->duration[0]) {
         ui_text_in(F.small, rec->duration, (Rectangle){ right - 64, it.y, 64, it.height }, 2, T.muted);
@@ -449,6 +570,7 @@ static void draw_course(Rectangle r, float top) {
     }
     top = course_tabs(r, top);
     if (course_tab == 1) {
+        menu_key[0] = '\0';
         if (CO.course_error[0]) {
             ui_text_in(F.small, CO.course_error, (Rectangle){ r.x + pad, top - 8, r.width - 2 * pad, 18 }, 0, T.danger);
             top += 14;
@@ -466,6 +588,7 @@ static void draw_course(Rectangle r, float top) {
         top += 46;
     }
     Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    menu_seen = false;
     const float row_h = 58, head_h = 44;
     float content = CO.nsources * head_h + CO.nrecs * (row_h + 4) + 20;
     float y = list.y - scroll_area(list, &course_scroll, content);
@@ -519,6 +642,7 @@ static void draw_course(Rectangle r, float top) {
         }
     }
     EndScissorMode();
+    draw_notes_menu(r);   // over the rows, and drawn last so that it owns its clicks
 }
 
 void draw_courses_view(Rectangle r) {
@@ -526,6 +650,7 @@ void draw_courses_view(Rectangle r) {
     float pad = 28;
     bool course = CO.open >= 0;
     Course *c = course ? &CO.courses[CO.open] : NULL;
+    if (!course) menu_key[0] = '\0';
     float tx;
     if (course) {
         tx = header(r, "", "");

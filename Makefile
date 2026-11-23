@@ -124,7 +124,7 @@ $(FIXTURES): tests/make_fixtures.sh | build
 
 # The app runs inside build/fixtures with its own config dir, so your settings are untouched
 define gui_test
-	cd build/fixtures && rm -rf out config materials tmp && mkdir tmp && $(SAN_ENV) TMPDIR=$(CURDIR)/build/fixtures/tmp XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
+	cd build/fixtures && rm -rf out out2 config materials tmp && mkdir tmp && $(SAN_ENV) TMPDIR=$(CURDIR)/build/fixtures/tmp XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
 	    ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi ELECTRA_MATERIALS_DIR=$(CURDIR)/build/fixtures/materials \
 	    $(CURDIR)/$(1) --script $(CURDIR)/tests/gui_smoke.ectl
 	@echo "screenshots: build/fixtures/shot_*.png"

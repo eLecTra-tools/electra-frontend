@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <dirent.h>
 #include <ftw.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1375,6 +1376,90 @@ int courses_downloads_active(void) {
 }
 
 // "<course folder>/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
+/* ================================================================ notes made from recordings */
+
+// notes.tsv: "<recording file name>\t<notes PDF>", a line per transcription, oldest first. The
+// user's, like the playing positions: kept on sign-out.
+typedef struct { char base[400]; char pdf[2048]; } NoteEntry;
+static NoteEntry *notes;
+static int nnotes, notes_cap;
+
+static void add_note(const char *base, const char *pdf) {
+    if (nnotes == notes_cap) {
+        int cap = notes_cap ? notes_cap * 2 : 64;
+        NoteEntry *grown = realloc(notes, sizeof(NoteEntry) * cap);
+        if (!grown) return;
+        notes = grown;
+        notes_cap = cap;
+    }
+    COPY(notes[nnotes].base, base);
+    COPY(notes[nnotes].pdf, pdf);
+    nnotes++;
+}
+
+static void load_notes(void) {
+    char path[2100];
+    cache_path(path, sizeof(path), "notes.tsv");
+    char *text = read_file(path), *save = NULL;
+    nnotes = 0;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[2];
+        if (split(line, f, 2) == 2 && f[0][0] && f[1][0]) add_note(f[0], f[1]);
+    }
+    free(text);
+}
+
+// A file name without its folder and extension
+static void base_of(const char *path, char *out, int outlen) {
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    const char *dot = strrchr(b, '.');
+    snprintf(out, outlen, "%.*s", dot && dot != b ? (int)(dot - b) : (int)strlen(b), b);
+}
+
+void courses_note_made(const char *video, const char *pdf) {
+    char base[400], real[PATH_MAX];
+    base_of(video, base, sizeof(base));
+    if (!realpath(pdf, real) || strchr(base, '\t') || strchr(real, '\t') || strchr(real, '\n')) return;
+    for (int i = 0; i < nnotes; i++) if (!strcmp(notes[i].base, base) && !strcmp(notes[i].pdf, real)) return;
+    add_note(base, real);
+    char path[2100];
+    ensure_cache_dir();
+    cache_path(path, sizeof(path), "notes.tsv");
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%s\t%s\n", base, real);
+    fclose(f);
+}
+
+void courses_recording_base(const Recording *r, char *out, int outlen) {
+    char video[2048];
+    courses_recording_path(r, video, sizeof(video));
+    base_of(video, out, outlen);
+}
+
+int courses_notes_of(const Recording *r, char (*out)[2048], int max) {
+    char base[400], dir[2048], cand[2448];
+    courses_recording_base(r, base, sizeof(base));
+    int n = 0;
+    for (int i = nnotes - 1; i >= 0 && n < max; i--) {   // the latest first
+        if (strcmp(notes[i].base, base) != 0 || !file_exists(notes[i].pdf)) continue;
+        bool dup = false;
+        for (int k = 0; k < n && !dup; k++) dup = !strcmp(out[k], notes[i].pdf);
+        if (!dup) snprintf(out[n++], 2048, "%s", notes[i].pdf);
+    }
+    // where a transcription from the Courses view writes by default (notes made before this list)
+    courses_course_dir(dir, sizeof(dir));
+    snprintf(cand, sizeof(cand), "%s/Notes/%s.pdf", dir, base);
+    char real[PATH_MAX];
+    if (n < max && realpath(cand, real)) {
+        bool dup = false;
+        for (int k = 0; k < n && !dup; k++) dup = !strcmp(out[k], real);
+        if (!dup) snprintf(out[n++], 2048, "%s", real);
+    }
+    return n;
+}
+
 void courses_recording_path(const Recording *r, char *out, int outlen) {
     char dir[2048], name[400], file[400];
     courses_course_dir(dir, sizeof(dir));
@@ -1583,6 +1668,7 @@ void courses_init(void) {
     }
     load_streams();
     load_positions();
+    load_notes();
 }
 
 void courses_poll(void) {

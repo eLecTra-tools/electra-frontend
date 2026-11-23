@@ -512,6 +512,16 @@ bool app_start_job(void) {
 }
 
 static void on_job_finished(void) {
+    // the notes of each recording are remembered (the Courses view links them)
+    int made = 0;
+    for (int i = 0; i < A.run.nvideos; i++) {
+        const RunVideo *rv = &A.run.videos[i];
+        char pdf[PATH_LEN + 520];
+        snprintf(pdf, sizeof(pdf), "%s/%s.pdf", A.run.out_dir, rv->base);
+        if (rv->status != RV_DONE || !FileExists(pdf)) continue;
+        courses_note_made(rv->video, pdf);
+        made++;
+    }
     // the sound read from a stream is not kept once its notes are written
     for (int i = 0; i < A.run.nvideos; i++) {
         const RunVideo *rv = &A.run.videos[i];
@@ -526,6 +536,14 @@ static void on_job_finished(void) {
     }
     int failed = runner_count(&A.run, RV_FAILED);
     if (A.run.cancelled) toast(false, "Transcription cancelled", NULL);
+    else if (A.run.exit_code == 0 && failed == 0 && made) {
+        char where[PATH_LEN];
+        const char *home = getenv("HOME");
+        size_t hl = home ? strlen(home) : 0;
+        if (hl && !strncmp(A.run.out_dir, home, hl) && A.run.out_dir[hl] == '/') snprintf(where, sizeof(where), "~%s", A.run.out_dir + hl);
+        else snprintf(where, sizeof(where), "%s", A.run.out_dir);
+        toast(false, "Transcription finished: the notes are in %s", where);
+    }
     else if (A.run.exit_code == 0 && failed == 0) toast(false, "Transcription finished", NULL);
     else toast(true, "Transcription finished with errors (see log)", NULL);
 

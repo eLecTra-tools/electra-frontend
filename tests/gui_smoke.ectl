@@ -245,6 +245,31 @@ click "Prompt: stdin"
 expect config.llm_mode == stdin
 screenshot shot_settings_custom.png
 expect llm == custom
+# transcribing course recordings: the toast says where the notes went, and the recording's row
+# links them (its sound file and its download give the same notes)
+view new
+start
+wait-job 30
+expect job.done == 2
+expect toast ~ "the notes are in"
+expect form.videos == 1
+view courses
+wait-for "icon:Open the notes: Lecture 9: Transfer Learning" 2
+click "icon:Open the notes: Lecture 9: Transfer Learning"
+wait-until active.path ~ "/out/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
+close
+# transcribed again elsewhere: the button lists both, the latest first
+view new
+set output out2
+start
+wait-job 30
+view courses
+click "icon:Open the notes: Lecture 9: Transfer Learning"
+wait-for "Notes in" 2
+screenshot shot_course_notes.png
+click "Notes in"
+wait-until active.path ~ "/out2/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
+close
 view courses
 # a recording streams into a tab
 click "Lecture 9: Transfer Learning"

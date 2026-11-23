@@ -19,7 +19,11 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   folder of a new transcription. The **transcribe** button of a recording asks Webex whether the
   teacher allows downloading it (if not, it says so and stays greyed out), gets the recording as
   **Settings** says, fetches the course's PDFs the same way, and adds it to the New transcription
-  form with the course name and the slides folder; once the notes exist the button opens them. The sign-in stays in eLecTra's own browser data until you sign out,
+  form with the course name and the slides folder. When a transcription finishes, a message says
+  which folder its notes are in, and the recording gets a **notes** button next to it: it opens
+  the notes, or lists them when the recording was transcribed more than once (eLecTra remembers
+  each PDF it writes in `polimi/notes.tsv`, kept on sign-out; older notes are found by file name
+  in the course's `Notes` folder, the output folder and the Library). The sign-in stays in eLecTra's own browser data until you sign out,
   including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
   `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
   (`polimi/`). A course page read in the last 30 minutes opens as saved, without asking WeBeep and
