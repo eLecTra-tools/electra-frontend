@@ -12,6 +12,8 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   original. The magnifier always picks a new region; while picking, the previous one (also from the
   last video: Webex keeps the camera in the same corner) is outlined and **Use the previous region**
   (`Enter`) takes it back. The toolbar hides the region or picks another one; `Esc` cancels picking.
+  **Enhance** (under the region, remembered) stretches its contrast, boosts local contrast and
+  sharpens, so faint chalk stands out from the board; it cannot add detail the recording lacks.
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
 - **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
   credentials, on the university's own page in a small window), then browse your WeBeep courses by

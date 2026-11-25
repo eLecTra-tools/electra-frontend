@@ -26,7 +26,8 @@ void video_draw(Video *v, Rectangle area);   // letterboxed frame
 Rectangle video_picture_rect(const Video *v, Rectangle area);   // where video_draw puts the frame
 // The part `region` of the frame (0..1 of its width and height), letterboxed in area and enlarged
 // with bicubic filtering when the GPU can (video_region_sharp). Returns where it went.
-Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area);
+// enhance: its levels stretched (1% of the pixels black, 1% white) and sharpened, for a faint board.
+Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area, bool enhance);
 bool video_region_sharp(void);
 
 const char *video_path(const Video *v);

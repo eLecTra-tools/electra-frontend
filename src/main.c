@@ -128,6 +128,7 @@ void app_save_settings(void) {
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
     fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\nvideo_speed=%g\n",
             A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open, A.video_speed);
+    fprintf(f, "zoom_enhance=%d\n", A.zoom_enhance);
     if (A.last_zoom.width > 0)
         fprintf(f, "zoom_region=%.5f,%.5f,%.5f,%.5f\n", A.last_zoom.x, A.last_zoom.y, A.last_zoom.width, A.last_zoom.height);
     fclose(f);
@@ -158,6 +159,7 @@ static void load_settings(void) {
             else if (!strcmp(k, "sequential")) A.opt_sequential = atoi(v);
             else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
             else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
+            else if (!strcmp(k, "zoom_enhance")) A.zoom_enhance = atoi(v) != 0;
             else if (!strcmp(k, "zoom_region")) {
                 Rectangle z;
                 if (sscanf(v, "%f,%f,%f,%f", &z.x, &z.y, &z.width, &z.height) == 4 && z.width > 0 && z.height > 0 &&
@@ -1244,16 +1246,30 @@ static void zoom_pick(Tab *tab, Rectangle pic, Rectangle view) {
 static void draw_video(Rectangle view, Tab *tab) {
     Video *v = tab->video;
     // (experimental) with a zoomed region: the video on the left, the region enlarged on the right
-    Rectangle main_area = view;
+    Rectangle main_area = view, enhance_btn = { 0 };
     if (tab->zoom_on && tab->zoom.width > 0) {
         DrawRectangleRec(view, BLACK);
         float lw = floorf(view.width * 0.57f), gap = 14;
         main_area = (Rectangle){ view.x + gap, view.y, lw - gap, view.height };
         Rectangle side = { view.x + lw + gap, view.y + 24, view.width - lw - 2 * gap, view.height - 48 };
         video_draw(v, main_area);
-        Rectangle at = video_draw_region(v, tab->zoom, side);
+        Rectangle at = video_draw_region(v, tab->zoom, side, A.zoom_enhance);
         if (at.width > 0) DrawRectangleLinesEx((Rectangle){ at.x - 1, at.y - 1, at.width + 2, at.height + 2 }, 1, (Color){ 255, 255, 255, 50 });
         ui_register("item", "zoomed region", NULL, at, true);
+        if (at.width > 0) {   // Enhance: below the region, or over its top right corner when it fills the height
+            const char *label = "Enhance";
+            float bw = ui_measure(F.ui, label).x + 46;
+            Rectangle b = { at.x + at.width - bw, at.y + at.height + 10, bw, 30 };
+            if (b.y + b.height > side.y + side.height + 20) b = (Rectangle){ at.x + at.width - bw - 8, at.y + 8, bw, 30 };
+            enhance_btn = b;
+            bool can = video_region_sharp();
+            if (ui_button(b, label, A.zoom_enhance && can ? BTN_PRIMARY : BTN_SECONDARY, A.zoom_enhance && can ? ICON_CHECK : ICON_NONE) && can) {
+                A.zoom_enhance = !A.zoom_enhance;
+                app_save_settings();
+            }
+            if (ui_hover(b)) ui_tooltip(can ? "Stretch the contrast and sharpen: faint chalk stands out (it cannot add detail)"
+                                            : "Needs OpenGL 3.3 shaders, not available here");
+        }
         Rectangle pr = video_picture_rect(v, main_area);
         if (!tab->zoom_pick)
             DrawRectangleLinesEx((Rectangle){ pr.x + tab->zoom.x * pr.width, pr.y + tab->zoom.y * pr.height, tab->zoom.width * pr.width,
@@ -1290,7 +1306,8 @@ static void draw_video(Rectangle view, Tab *tab) {
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
     if (tab->zoom_pick) zoom_pick(tab, video_picture_rect(v, main_area), view);
     else ZP.dragging = false;
-    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick);
+    // a press on a button over the picture is the button's, not a play/pause (or a double-click skip)
+    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick || ui_hover(enhance_btn));
     draw_gesture_feedback(pic, v);
     if (!show) return;
 

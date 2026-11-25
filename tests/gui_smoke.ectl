@@ -160,6 +160,15 @@ drag 945 160 1300 360
 expect active.region_pick == false
 expect active.region == "0.675 0.037 0.325 0.345"
 screenshot shot_zoom.png
+expect active.region_enhance == false
+expect active.playing == false
+click "button:Enhance"
+expect active.region_enhance == true
+screenshot shot_zoom_enhance.png
+click "button:Enhance"
+expect active.region_enhance == false
+expect active.playing == false
+idle
 click "icon:Hide the zoomed region"
 expect active.region == ""
 # zooming again picks a new region; the previous one can be taken back

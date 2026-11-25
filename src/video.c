@@ -22,6 +22,10 @@ struct Video {
     bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
     bool buffering;          // a stream ran dry: the clock waits for data
     bool has_frame;
+    unsigned frame_seq;      // frames shown so far (the region's levels follow them)
+    unsigned levels_seq;     // the frame the levels were measured on
+    Rectangle levels_region; // and in which region
+    float lo, hi;            // the region's levels (0..1): what "Enhance" stretches to black and white
     // ---- shared with the audio callback, protected by audio_lock
     bool playing;
     float volume;
@@ -158,6 +162,7 @@ void video_update(Video *v) {
     if (vdec_take_frame(v->dec, v->clock, v->need_frame, v->rgba, &pts)) {
         UpdateTexture(v->tex, v->rgba);
         v->has_frame = true;
+        v->frame_seq++;
         if (v->need_frame) {
             v->need_frame = false;
             if (pts > v->clock) v->clock = pts;
@@ -193,6 +198,8 @@ static const char *BICUBIC_FS =
     "uniform sampler2D texture0;\n"
     "uniform vec4 colDiffuse;\n"
     "uniform vec2 texSize;\n"
+    "uniform vec2 levels;\n"     // black and white points (0, 1: unchanged)
+    "uniform float sharpen;\n"   // unsharp mask amount (0: none)
     "out vec4 finalColor;\n"
     "void main() {\n"
     "    vec2 p = fragTexCoord * texSize;\n"
@@ -215,23 +222,90 @@ static const char *BICUBIC_FS =
     "           + texture(texture0, vec2(t0.x, t3.y)) * w0.x * w3.y\n"
     "           + texture(texture0, vec2(t12.x, t3.y)) * w12.x * w3.y\n"
     "           + texture(texture0, vec2(t3.x, t3.y)) * w3.x * w3.y;\n"
-    "    finalColor = vec4(c.rgb, 1.0) * colDiffuse * fragColor;\n"
+    "    vec3 rgb = c.rgb;\n"
+    "    if (sharpen > 0.0) {\n"   // against a blur of about a source pixel
+    "        vec2 d = 1.0 / texSize;\n"
+    "        vec3 blur = 0.25 * (texture(texture0, fragTexCoord + d).rgb + texture(texture0, fragTexCoord - d).rgb\n"
+    "                          + texture(texture0, fragTexCoord + vec2(d.x, -d.y)).rgb + texture(texture0, fragTexCoord + vec2(-d.x, d.y)).rgb);\n"
+    "        vec3 e = rgb - blur;\n"   // small differences (faint chalk) boosted, strong edges much less: no halos
+    "        rgb += sharpen * e / (1.0 + 6.0 * abs(e));\n"
+    "        vec3 local = vec3(0.0);\n"   // local contrast: against the mean of ~10 source pixels around
+    "        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++)\n"
+    "            local += texture(texture0, fragTexCoord + vec2(float(i), float(j)) * 2.5 * d).rgb;\n"
+    "        local /= 25.0;\n"
+    "        vec3 l = rgb - local;\n"
+    "        rgb += 1.6 * l / (1.0 + 8.0 * abs(l));\n"
+    "    }\n"
+    "    rgb = clamp((rgb - levels.x) / max(levels.y - levels.x, 0.05), 0.0, 1.0);\n"
+    "    finalColor = vec4(rgb, 1.0) * colDiffuse * fragColor;\n"
     "}\n";
 
 static Shader bicubic;
-static int bicubic_size_loc = -1;
+static int bicubic_size_loc = -1, bicubic_levels_loc = -1, bicubic_sharpen_loc = -1;
 static int bicubic_state;   // 0 not tried, 1 ready, -1 unavailable
 
 bool video_region_sharp(void) {
     if (bicubic_state == 0) {
         bicubic = LoadShaderFromMemory(NULL, BICUBIC_FS);
         bicubic_state = IsShaderValid(bicubic) && bicubic.id != rlGetShaderIdDefault() ? 1 : -1;
-        if (bicubic_state == 1) bicubic_size_loc = GetShaderLocation(bicubic, "texSize");
+        if (bicubic_state == 1) {
+            bicubic_size_loc = GetShaderLocation(bicubic, "texSize");
+            bicubic_levels_loc = GetShaderLocation(bicubic, "levels");
+            bicubic_sharpen_loc = GetShaderLocation(bicubic, "sharpen");
+        }
     }
     return bicubic_state == 1;
 }
 
-Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area) {
+// The region's black and white points: the brightness 1% of its pixels are below and 1% above,
+// measured on the shown frame (a sample of its pixels) and eased over frames so that it does not
+// flicker. A dark board with faint chalk gets stretched; a region that already spans the range
+// stays as it is.
+static void measure_levels(Video *v, Rectangle region) {
+    bool same = region.x == v->levels_region.x && region.y == v->levels_region.y && region.width == v->levels_region.width &&
+                region.height == v->levels_region.height;
+    if (same && v->levels_seq == v->frame_seq && v->hi > v->lo) return;
+    int w = v->tex.width, h = v->tex.height;
+    int x0 = (int)(region.x * w), y0 = (int)(region.y * h);
+    int x1 = (int)ceilf((region.x + region.width) * w), y1 = (int)ceilf((region.y + region.height) * h);
+    x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > w ? w : x1, y1 = y1 > h ? h : y1;
+    if (x1 <= x0 || y1 <= y0) return;
+    long area = (long)(x1 - x0) * (y1 - y0);
+    int step = 1;
+    while (area / ((long)step * step) > 40000) step++;   // at most ~40k pixels
+    unsigned hist[256] = { 0 };
+    unsigned n = 0;
+    for (int y = y0; y < y1; y += step) {
+        const unsigned char *row = v->rgba + ((size_t)y * w) * 4;
+        for (int x = x0; x < x1; x += step) {
+            const unsigned char *p = row + (size_t)x * 4;
+            hist[(p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8]++;
+            n++;
+        }
+    }
+    unsigned cut = n / 100, acc = 0;
+    int lo = 0, hi = 255;
+    for (; lo < 255 && (acc += hist[lo]) <= cut; lo++) {}
+    acc = 0;
+    for (; hi > 0 && (acc += hist[hi]) <= cut; hi--) {}
+    if (hi - lo < 24) {   // nearly flat: keep it from turning noise into contrast
+        int mid = (lo + hi) / 2;
+        lo = mid - 12 < 0 ? 0 : mid - 12;
+        hi = lo + 24;
+    }
+    float nlo = lo / 255.0f, nhi = hi / 255.0f;
+    if (same && v->hi > v->lo) {
+        v->lo += (nlo - v->lo) * 0.2f;
+        v->hi += (nhi - v->hi) * 0.2f;
+    } else {
+        v->lo = nlo;
+        v->hi = nhi;
+    }
+    v->levels_seq = v->frame_seq;
+    v->levels_region = region;
+}
+
+Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area, bool enhance) {
     DrawRectangleRec(area, BLACK);
     if (!v->has_frame || region.width <= 0 || region.height <= 0) return (Rectangle){ 0 };
     Rectangle src = { region.x * v->tex.width, region.y * v->tex.height, region.width * v->tex.width, region.height * v->tex.height };
@@ -240,7 +314,16 @@ Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area) {
     bool sharp = video_region_sharp();
     if (sharp) {
         float size[2] = { (float)v->tex.width, (float)v->tex.height };
+        float levels[2] = { 0, 1 }, amount = 0;
+        if (enhance) {
+            measure_levels(v, region);
+            levels[0] = v->lo;
+            levels[1] = v->hi;
+            amount = 0.8f;
+        }
         SetShaderValue(bicubic, bicubic_size_loc, size, SHADER_UNIFORM_VEC2);
+        SetShaderValue(bicubic, bicubic_levels_loc, levels, SHADER_UNIFORM_VEC2);
+        SetShaderValue(bicubic, bicubic_sharpen_loc, &amount, SHADER_UNIFORM_FLOAT);
         BeginShaderMode(bicubic);
     }
     DrawTexturePro(v->tex, src, dst, (Vector2){ 0, 0 }, 0, WHITE);
