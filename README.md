@@ -1,6 +1,8 @@
 # eLecTra GUI
 
 Native viewer and front-end for the `electra` lecture-transcription pipeline (C, raylib, MuPDF, FFmpeg).
+The pipeline is the eLecTra backend repository; this one is cloned into its `gui/` folder, and the
+backend's `./install.sh` puts `electra` where the app finds it (see the backend's README).
 
 - **Library**: lecture PDFs in tabs; slide badges open the deck at the right page, video badges play the
   recording in a built-in player tab at the right moment.
