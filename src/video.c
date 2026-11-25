@@ -1,6 +1,7 @@
 // video.c - Video playback on top of vdec: raylib texture, audio output and A/V clock
 #include "video.h"
 #include "vdec.h"
+#include "rlgl.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -168,13 +169,83 @@ void video_update(Video *v) {
     }
 }
 
+Rectangle video_picture_rect(const Video *v, Rectangle area) {
+    float vw = v->tex.width > 0 ? (float)v->tex.width : 16, vh = v->tex.height > 0 ? (float)v->tex.height : 9;
+    float s = fminf(area.width / vw, area.height / vh);
+    float w = vw * s, h = vh * s;
+    return (Rectangle){ area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h };
+}
+
 void video_draw(Video *v, Rectangle area) {
     DrawRectangleRec(area, BLACK);
     if (!v->has_frame) return;
-    float s = fminf(area.width / v->tex.width, area.height / v->tex.height);
-    float w = v->tex.width * s, h = v->tex.height * s;
-    Rectangle dst = { area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h };
+    Rectangle dst = video_picture_rect(v, area);
     DrawTexturePro(v->tex, (Rectangle){ 0, 0, (float)v->tex.width, (float)v->tex.height }, dst, (Vector2){ 0, 0 }, 0, WHITE);
+}
+
+/* ---- a part of the picture, enlarged: bicubic (Catmull-Rom) filtering, sharper than bilinear,
+   in 9 bilinear taps (the texture is bilinear-filtered). Plain bilinear when the shader fails. */
+
+static const char *BICUBIC_FS =
+    "#version 330\n"
+    "in vec2 fragTexCoord;\n"
+    "in vec4 fragColor;\n"
+    "uniform sampler2D texture0;\n"
+    "uniform vec4 colDiffuse;\n"
+    "uniform vec2 texSize;\n"
+    "out vec4 finalColor;\n"
+    "void main() {\n"
+    "    vec2 p = fragTexCoord * texSize;\n"
+    "    vec2 t1 = floor(p - 0.5) + 0.5;\n"
+    "    vec2 f = p - t1;\n"
+    "    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));\n"
+    "    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+    "    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));\n"
+    "    vec2 w3 = f * f * (-0.5 + 0.5 * f);\n"
+    "    vec2 w12 = w1 + w2;\n"
+    "    vec2 t0 = (t1 - 1.0) / texSize;\n"
+    "    vec2 t3 = (t1 + 2.0) / texSize;\n"
+    "    vec2 t12 = (t1 + w2 / w12) / texSize;\n"
+    "    vec4 c = texture(texture0, vec2(t0.x, t0.y)) * w0.x * w0.y\n"
+    "           + texture(texture0, vec2(t12.x, t0.y)) * w12.x * w0.y\n"
+    "           + texture(texture0, vec2(t3.x, t0.y)) * w3.x * w0.y\n"
+    "           + texture(texture0, vec2(t0.x, t12.y)) * w0.x * w12.y\n"
+    "           + texture(texture0, vec2(t12.x, t12.y)) * w12.x * w12.y\n"
+    "           + texture(texture0, vec2(t3.x, t12.y)) * w3.x * w12.y\n"
+    "           + texture(texture0, vec2(t0.x, t3.y)) * w0.x * w3.y\n"
+    "           + texture(texture0, vec2(t12.x, t3.y)) * w12.x * w3.y\n"
+    "           + texture(texture0, vec2(t3.x, t3.y)) * w3.x * w3.y;\n"
+    "    finalColor = vec4(c.rgb, 1.0) * colDiffuse * fragColor;\n"
+    "}\n";
+
+static Shader bicubic;
+static int bicubic_size_loc = -1;
+static int bicubic_state;   // 0 not tried, 1 ready, -1 unavailable
+
+bool video_region_sharp(void) {
+    if (bicubic_state == 0) {
+        bicubic = LoadShaderFromMemory(NULL, BICUBIC_FS);
+        bicubic_state = IsShaderValid(bicubic) && bicubic.id != rlGetShaderIdDefault() ? 1 : -1;
+        if (bicubic_state == 1) bicubic_size_loc = GetShaderLocation(bicubic, "texSize");
+    }
+    return bicubic_state == 1;
+}
+
+Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area) {
+    DrawRectangleRec(area, BLACK);
+    if (!v->has_frame || region.width <= 0 || region.height <= 0) return (Rectangle){ 0 };
+    Rectangle src = { region.x * v->tex.width, region.y * v->tex.height, region.width * v->tex.width, region.height * v->tex.height };
+    float s = fminf(area.width / src.width, area.height / src.height);
+    Rectangle dst = { area.x + (area.width - src.width * s) / 2, area.y + (area.height - src.height * s) / 2, src.width * s, src.height * s };
+    bool sharp = video_region_sharp();
+    if (sharp) {
+        float size[2] = { (float)v->tex.width, (float)v->tex.height };
+        SetShaderValue(bicubic, bicubic_size_loc, size, SHADER_UNIFORM_VEC2);
+        BeginShaderMode(bicubic);
+    }
+    DrawTexturePro(v->tex, src, dst, (Vector2){ 0, 0 }, 0, WHITE);
+    if (sharp) EndShaderMode();
+    return dst;
 }
 
 const char *video_path(const Video *v) { return v->path; }

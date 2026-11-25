@@ -28,7 +28,16 @@ typedef struct {
     char error[512];
     bool failed;
 } Pending;
-typedef struct { int kind; PdfDoc *pdf; Video *video; Pending *pending; } Tab;
+typedef struct {
+    int kind;
+    PdfDoc *pdf;
+    Video *video;
+    Pending *pending;
+    // (experimental) a video's zoomed region, shown beside it: 0..1 of the frame's width and height
+    Rectangle zoom;
+    bool zoom_on;            // shown
+    bool zoom_pick;          // the user is dragging a new one over the picture
+} Tab;
 
 typedef struct {
     int view;
@@ -64,6 +73,7 @@ typedef struct {
     bool scrubbing;
     bool speed_menu;         // playback speed menu open
     double video_speed;      // last chosen playback speed; videos open at it
+    Rectangle last_zoom;     // (experimental) the region last zoomed, offered for the next video
     double scrub_time;
 
     char toast[512];

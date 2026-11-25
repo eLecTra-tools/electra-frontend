@@ -7,6 +7,10 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
 - **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
+  *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such
+  as Webex's camera tile, and it plays enlarged beside the video (bicubic filtering), outlined on the
+  original. The region is remembered for the next video; the toolbar hides it or picks another one
+  (`Esc` cancels picking).
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
 - **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
   credentials, on the university's own page in a small window), then browse your WeBeep courses by

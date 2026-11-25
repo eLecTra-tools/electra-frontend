@@ -128,6 +128,8 @@ void app_save_settings(void) {
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
     fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\nvideo_speed=%g\n",
             A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open, A.video_speed);
+    if (A.last_zoom.width > 0)
+        fprintf(f, "zoom_region=%.5f,%.5f,%.5f,%.5f\n", A.last_zoom.x, A.last_zoom.y, A.last_zoom.width, A.last_zoom.height);
     fclose(f);
 }
 
@@ -156,6 +158,12 @@ static void load_settings(void) {
             else if (!strcmp(k, "sequential")) A.opt_sequential = atoi(v);
             else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
             else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
+            else if (!strcmp(k, "zoom_region")) {
+                Rectangle z;
+                if (sscanf(v, "%f,%f,%f,%f", &z.x, &z.y, &z.width, &z.height) == 4 && z.width > 0 && z.height > 0 &&
+                    z.x >= 0 && z.y >= 0 && z.x + z.width <= 1.001f && z.y + z.height <= 1.001f)
+                    A.last_zoom = z;
+            }
         }
         fclose(f);
     }
@@ -1002,7 +1010,8 @@ static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     toolbar_title(r, pdf_title(d), left, rx);
 }
 
-static void draw_video_toolbar(Rectangle r, Video *v) {
+static void draw_video_toolbar(Rectangle r, Tab *tab) {
+    Video *v = tab->video;
     DrawRectangleRec(r, T.panel);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
     float cy = r.y + (r.height - 30) / 2;
@@ -1020,6 +1029,22 @@ static void draw_video_toolbar(Rectangle r, Video *v) {
             plat_open(video_path(v));
         }
     } else if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(video_path(v));
+    // (experimental) a part of the picture, enlarged beside it
+    rx -= 40;
+    DrawRectangleRec((Rectangle){ rx + 34, cy + 5, 1, 20 }, T.border);
+    if (tab->zoom_on) {
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_OUT, "Hide the zoomed region", true)) tab->zoom_on = tab->zoom_pick = false;
+        rx -= 34;
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Choose another region", !tab->zoom_pick)) tab->zoom_pick = true;
+    } else if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_IN, tab->zoom_pick ? "Drag over the picture" : "Zoom a region", true)) {
+        if (tab->zoom_pick) tab->zoom_pick = false;
+        else if (A.last_zoom.width > 0) {   // the same place as last time (Webex puts the camera in the same corner)
+            tab->zoom = A.last_zoom;
+            tab->zoom_on = true;
+        } else {
+            tab->zoom_pick = true;
+        }
+    }
     toolbar_title(r, video_title(v), left, rx);
 }
 
@@ -1153,8 +1178,73 @@ static void sync_loading_tabs(char *msg) {
     A.view = VIEW_LIBRARY;
 }
 
-static void draw_video(Rectangle view, Video *v) {
-    video_draw(v, view);
+// (experimental) Dragging a region to zoom over the picture
+static struct {
+    bool dragging;
+    Vector2 from;
+} ZP;
+
+static Rectangle zoom_drag_rect(Rectangle pic) {
+    Vector2 m = inp_mouse();
+    float x1 = fmaxf(pic.x, fminf(pic.x + pic.width, m.x)), y1 = fmaxf(pic.y, fminf(pic.y + pic.height, m.y));
+    return (Rectangle){ fminf(ZP.from.x, x1), fminf(ZP.from.y, y1), fabsf(x1 - ZP.from.x), fabsf(y1 - ZP.from.y) };
+}
+
+// Picking: a rectangle dragged over the picture becomes the zoomed region
+static void zoom_pick(Tab *tab, Rectangle pic, Rectangle view) {
+    Video *v = tab->video;
+    if (inp_key_pressed(KEY_ESCAPE)) {
+        tab->zoom_pick = ZP.dragging = false;
+        return;
+    }
+    const char *hint = "Drag over the part of the video to zoom  -  Esc cancels";
+    float hw = ui_measure(F.ui, hint).x + 32;
+    Rectangle banner = { view.x + (view.width - hw) / 2, view.y + 14, hw, 32 };
+    ui_rounded(banner, 0.5f, (Color){ 0, 0, 0, 190 });
+    ui_text_in(F.ui, hint, banner, 1, WHITE);
+    bool over = ui_hover(pic);
+    if (over || ZP.dragging) ui_set_cursor(MOUSE_CURSOR_CROSSHAIR);
+    ui_register("item", "zoom picture", NULL, pic, true);
+    if (!ZP.dragging && over && inp_pressed(MOUSE_BUTTON_LEFT)) {
+        ZP.dragging = true;
+        ZP.from = inp_mouse();
+    }
+    if (!ZP.dragging) return;
+    Rectangle r = zoom_drag_rect(pic);
+    DrawRectangleRec(r, (Color){ T.accent.r, T.accent.g, T.accent.b, 40 });
+    DrawRectangleLinesEx(r, 2, T.accent);
+    if (inp_down(MOUSE_BUTTON_LEFT)) return;
+    ZP.dragging = false;
+    // at least a few pixels of the video, or it was a click
+    float px_w = r.width / pic.width * video_width(v), px_h = r.height / pic.height * video_height(v);
+    if (r.width < 6 || r.height < 6 || px_w < 8 || px_h < 8) return;
+    tab->zoom = (Rectangle){ (r.x - pic.x) / pic.width, (r.y - pic.y) / pic.height, r.width / pic.width, r.height / pic.height };
+    tab->zoom_on = true;
+    tab->zoom_pick = false;
+    A.last_zoom = tab->zoom;
+    app_save_settings();
+}
+
+static void draw_video(Rectangle view, Tab *tab) {
+    Video *v = tab->video;
+    // (experimental) with a zoomed region: the video on the left, the region enlarged on the right
+    Rectangle main_area = view;
+    if (tab->zoom_on && tab->zoom.width > 0) {
+        DrawRectangleRec(view, BLACK);
+        float lw = floorf(view.width * 0.57f), gap = 14;
+        main_area = (Rectangle){ view.x + gap, view.y, lw - gap, view.height };
+        Rectangle side = { view.x + lw + gap, view.y + 24, view.width - lw - 2 * gap, view.height - 48 };
+        video_draw(v, main_area);
+        Rectangle at = video_draw_region(v, tab->zoom, side);
+        if (at.width > 0) DrawRectangleLinesEx((Rectangle){ at.x - 1, at.y - 1, at.width + 2, at.height + 2 }, 1, (Color){ 255, 255, 255, 50 });
+        ui_register("item", "zoomed region", NULL, at, true);
+        Rectangle pr = video_picture_rect(v, main_area);
+        if (!tab->zoom_pick)
+            DrawRectangleLinesEx((Rectangle){ pr.x + tab->zoom.x * pr.width, pr.y + tab->zoom.y * pr.height, tab->zoom.width * pr.width,
+                                              tab->zoom.height * pr.height }, 2, T.accent);
+    } else {
+        video_draw(v, view);
+    }
     Vector2 m = inp_mouse();
     Vector2 delta = GetMouseDelta();
     bool over = ui_hover(view);
@@ -1182,7 +1272,9 @@ static void draw_video(Rectangle view, Video *v) {
     }
 
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
-    picture_gestures(pic, v, dismissed || A.speed_menu);
+    if (tab->zoom_pick) zoom_pick(tab, video_picture_rect(v, main_area), view);
+    else ZP.dragging = false;
+    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick);
     draw_gesture_feedback(pic, v);
     if (!show) return;
 
@@ -1291,8 +1383,8 @@ static void draw_library_view(Rectangle r) {
     } else if (t->kind == TAB_LOADING) {
         draw_loading(tb, view, t->pending);
     } else {
-        draw_video_toolbar(tb, t->video);
-        draw_video(view, t->video);
+        draw_video_toolbar(tb, t);
+        draw_video(view, t);
     }
 }
 

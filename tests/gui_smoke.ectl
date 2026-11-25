@@ -133,6 +133,7 @@ dblclick "picture right"
 expect active.time >= 14.9
 expect active.time <= 15.1
 expect active.playing == false
+
 click "picture right"
 expect active.time >= 24.9
 expect active.playing == false
@@ -150,6 +151,24 @@ screenshot shot_hold.png
 release
 expect active.speed == 1
 expect active.playing == false
+
+# (experimental) zooming a region: dragged over the picture (coordinates of this window), it
+# shows enlarged beside the video; hidden and shown again, the same region comes back
+click "icon:Zoom a region"
+expect active.zoom_pick == true
+drag 945 160 1300 360
+expect active.zoom_pick == false
+expect active.zoom == "0.675 0.037 0.325 0.345"
+screenshot shot_zoom.png
+click "icon:Hide the zoomed region"
+expect active.zoom == ""
+click "icon:Zoom a region"
+expect active.zoom == "0.675 0.037 0.325 0.345"
+click "icon:Choose another region"
+key escape
+expect active.zoom_pick == false
+expect active.zoom == "0.675 0.037 0.325 0.345"
+click "icon:Hide the zoomed region"
 
 # ---- minimal (Preview-like) mode
 sidebar hide

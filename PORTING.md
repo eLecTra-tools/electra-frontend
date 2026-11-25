@@ -147,6 +147,9 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 ### Video playback — `src/vdec.c`, `src/video.c`
 - FFmpeg (including libavfilter's `atempo` for playback speed) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
   (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
+- The zoomed region (experimental) uses a GLSL 330 fragment shader (bicubic, `video_draw_region`):
+  fine wherever raylib runs on OpenGL 3.3; on OpenGL ES (`#version 100`) it fails to compile and the
+  region falls back to bilinear filtering.
 
 ### Tests — `tests/`, `Makefile`
 - `tests/fake_electra.sh` and `tests/make_fixtures.sh` are bash; fixtures need `ffmpeg` and `pdflatex`
