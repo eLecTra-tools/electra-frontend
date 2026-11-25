@@ -43,6 +43,9 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
     the notes' slide badges link to WeBeep (eLecTra opens them with your sign-in, at the page).
   - *Notes writer*: the LLM command-line tool `electra` uses (Claude Code, Gemini CLI, agy, or any
     command, with the prompt on its input or as the last argument), as `electra --configure` sets.
+- **Selecting text** in a PDF: drag over the pages (also across pages; the view scrolls at the
+  edges), double-click for a word, triple-click for a line; `Cmd+C` copies, `Cmd+A` selects the
+  whole document, `Esc` clears. Dragging from a link selects its text instead of following it.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh
@@ -72,6 +75,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `click <label>`, `dblclick`, `press`/`release`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code (the video picture's halves are `picture left` / `picture right`) |
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
+| `drag-link <text>` | drag across a visible link, selecting its text; `active.selection` is the selected text, `clipboard` what was copied (a `--script` run keeps copies inside the app) |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |
 | `view library\|new\|courses\|settings` | switch views (`Cmd+1` `Cmd+2` `Cmd+3` `Cmd+,`); `courses.*` keys describe the Courses view, `config.*` (`recordings`, `documents`, `llm`, `llm_command`, `llm_mode`) the settings, `form.video` the last video added |

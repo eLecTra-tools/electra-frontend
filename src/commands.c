@@ -270,6 +270,7 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "courses.recordings")) return OUT("%d", CO.nrecs);
     if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");
     if (!strcmp(key, "courses.materials")) return OUT("%d", CO.nmaterials);
+    if (!strcmp(key, "clipboard")) return OUT("%s", app_copied_text());
     if (!strcmp(key, "courses.downloads")) return OUT("%d", courses_downloads_active());
     if (!strncmp(key, "active.", 7)) {
         const char *k = key + 7;
@@ -287,6 +288,12 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "scroll")) return OUT("%.1f", pdf_scroll(t->pdf));
             if (!strcmp(k, "scroll_x")) return OUT("%.1f", pdf_scroll_x(t->pdf));
             if (!strcmp(k, "busy")) return OUT("%s", pdf_busy(t->pdf) ? "true" : "false");
+            if (!strcmp(k, "selection")) {
+                char *sel = pdf_selection_text(t->pdf);
+                int r = OUT("%s", sel ? sel : "");
+                free(sel);
+                return r;
+            }
             if (!strcmp(k, "tex_mb")) return OUT("%.1f", pdf_texture_bytes(t->pdf) / 1048576.0);
         } else if (t->kind == TAB_VIDEO) {
             if (!strcmp(k, "time")) return OUT("%.3f", video_time(t->video));
@@ -723,7 +730,8 @@ static int c_links(SB *out) {
     return C_OK;
 }
 
-static int c_link(SB *out) {
+// Clicks a visible link, or drags across it from its left edge to its right one (selecting its text)
+static int link_action(SB *out, bool drag) {
     if (P.phase == 0) {
         PdfDoc *d = active_pdf();
         if (!d) return fail(out, "the active tab is not a PDF");
@@ -745,12 +753,20 @@ static int c_link(SB *out) {
         float x0 = fmaxf(r.x, m.x), x1 = fminf(r.x + r.width, m.x + m.width);
         float y0 = fmaxf(r.y, m.y), y1 = fminf(r.y + r.height, m.y + m.height);
         P.target = (Vector2){ (x0 + x1) / 2, (y0 + y1) / 2 };
-        inp_inject_click(P.target, MOUSE_BUTTON_LEFT);
+        if (drag) {
+            P.target.x = x1 - 1;
+            inp_inject_drag((Vector2){ x0 + 1, P.target.y }, P.target, 12);
+        } else {
+            inp_inject_click(P.target, MOUSE_BUTTON_LEFT);
+        }
         P.phase = 1;
         return C_WAIT;
     }
     return wait_input(out);
 }
+
+static int c_link(SB *out) { return link_action(out, false); }
+static int c_drag_link(SB *out) { return link_action(out, true); }
 
 static int c_play(SB *out) {
     Video *v = active_video();
@@ -1019,6 +1035,7 @@ static const struct {
     { "zoom", c_zoom, "zoom <factor|percent|fit|in|out>" },
     { "links", c_links, "links                      links visible in the active PDF" },
     { "link", c_link, "link <index|text>          click a visible link" },
+    { "drag-link", c_drag_link, "drag-link <index|text>     drag across a visible link (selects its text)" },
     { "play", c_play, "play" },
     { "pause", c_pause, "pause" },
     { "seek", c_seek, "seek <seconds|MM:SS|+N|-N>" },

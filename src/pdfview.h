@@ -14,6 +14,7 @@ typedef struct {
     int hover_page;            // internal link under the mouse: target page (0-based), else -1
     bool jumped;               // an internal link was followed this frame
     float prev_scroll;         // scroll position before the jump
+    char *copied;              // the selected text, copied this frame (Cmd+C); malloc'd, the caller frees it
 } PdfViewResult;
 
 bool pdf_init(void);
@@ -51,5 +52,11 @@ typedef struct {
 
 int pdf_visible_links(const PdfDoc *d, PdfLinkInfo *out, int max);
 bool pdf_busy(const PdfDoc *d);   // visible pages still waiting to be rasterized
+
+// Text selection (drag on the pages; double click: a word, triple: a line; Cmd+A, Cmd+C, Esc)
+bool pdf_has_selection(const PdfDoc *d);
+char *pdf_selection_text(PdfDoc *d);   // malloc'd, NULL when nothing is selected
+void pdf_select_all(PdfDoc *d);
+void pdf_clear_selection(PdfDoc *d);
 
 #endif

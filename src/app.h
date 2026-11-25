@@ -81,6 +81,8 @@ void toast(bool error, const char *fmt, const char *arg);
 
 Tab *app_active_tab(void);
 const char *app_tab_title(const Tab *t);
+void app_copy_text(const char *text);   // to the clipboard (kept inside the app in --script runs)
+const char *app_copied_text(void);      // what was copied last
 const char *app_tab_path(const Tab *t);
 
 void app_set_library(const char *path);

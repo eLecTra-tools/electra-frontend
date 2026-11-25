@@ -210,6 +210,19 @@ static bool in_library(const char *path) {
     return false;
 }
 
+/* ================================================================ clipboard */
+
+static bool scripted;      // a --script run: copies stay inside the app (the user's clipboard is theirs)
+static char *copied;       // what was copied last
+
+void app_copy_text(const char *text) {
+    free(copied);
+    copied = strdup(text ? text : "");
+    if (!scripted && copied) SetClipboardText(copied);
+}
+
+const char *app_copied_text(void) { return copied ? copied : ""; }
+
 /* ================================================================ tabs */
 
 Tab *app_active_tab(void) { return A.ntabs ? &A.tabs[A.active] : NULL; }
@@ -1045,6 +1058,10 @@ static void draw_pdf(Rectangle view, PdfDoc *d) {
         snprintf(desc, sizeof(desc), "Go to page %d", res.hover_page + 1);
         ui_tooltip(desc);
     }
+    if (res.copied) {
+        app_copy_text(res.copied);
+        free(res.copied);
+    }
     if (res.clicked_uri) {
         char uri[4096];
         snprintf(uri, sizeof(uri), "%s", res.clicked_uri);
@@ -1812,6 +1829,7 @@ int main(int argc, char **argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') snprintf(sock, sizeof(sock), "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--script") && i + 1 < argc) {
             inp_set_exclusive(true);   // a moving real mouse must not disturb the run
+            scripted = true;
             char err[512];
             if (!control_add_script(argv[++i], err, sizeof(err))) {
                 fprintf(stderr, "electra-gui: %s\n", err);

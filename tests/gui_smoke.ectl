@@ -45,6 +45,24 @@ key home
 idle
 expect active.scroll == 0
 
+# text selection: dragging across the slide badge selects its text instead of opening the deck,
+# Cmd+C copies it, Esc clears; Cmd+A selects both pages
+drag-link "Open slide"
+idle
+expect tabs == 1
+expect active.selection == "[Slide 2: Slide two]"
+screenshot shot_selection.png
+key c cmd
+expect clipboard == "[Slide 2: Slide two]"
+key escape
+expect active.selection == ""
+key a cmd
+expect active.selection ~ "Introduction"
+expect active.selection ~ "Back to the introduction"
+key c cmd
+expect clipboard ~ "Second"
+key escape
+
 # internal link jumps to page 2, back returns
 link "Go to page"
 idle

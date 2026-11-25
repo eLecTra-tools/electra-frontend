@@ -5,8 +5,13 @@
 // resolution. Tiles are rasterized in parallel by a few worker threads from a per-page display
 // list, so memory follows the window size rather than the zoom level, and after a zoom only the
 // visible tiles are redrawn (the old ones stay on screen, scaled, until the new ones arrive).
+//
+// Text can be selected as in Preview: drag over the pages (double-click: words, triple: lines),
+// Cmd+C copies, Cmd+A selects everything, Esc clears. The worker that builds a page's display
+// list also extracts its text (MuPDF's structured text), which lives as long as the display list.
 #include "pdfview.h"
 #include "input.h"
+#include "platform.h"
 #include "ui.h"
 
 #include <mupdf/fitz.h>
@@ -50,6 +55,8 @@ typedef struct Rendered {
     Link *links;             // set by the job that first loaded the page
     int nlinks;
     bool has_links;
+    fz_stext_page *text;     // set by the job that built the page's display list
+    bool has_text;
 } Rendered;
 
 typedef struct {
@@ -75,6 +82,8 @@ typedef struct {
     bool links_loaded, failed;
     Link *links;
     int nlinks;
+    fz_stext_page *text;     // its text, while its display list is kept (NULL: none or not yet)
+    bool text_loaded;
 } Page;
 
 struct PdfDoc {
@@ -99,6 +108,17 @@ struct PdfDoc {
     PdfLinkInfo vis[MAX_VISIBLE_LINKS];
     int nvis;
     bool busy;
+
+    // text selection: from the anchor (where the press was) to the focus, in page coordinates
+    bool sel;                // something is selected
+    bool selecting;          // the button is down after a press on the pages
+    bool sel_dragged;        // ...and moved: not a click (a link under it is not followed)
+    int sel_mode;            // FZ_SELECT_CHARS, _WORDS (double click), _LINES (triple click)
+    int sel_pa, sel_pb;
+    fz_point sel_a, sel_b;
+    Vector2 press_at;
+    double click_t;          // the last press, for double and triple clicks
+    int clicks;
 
     Tile *tiles;             // main thread
     int ntiles, cap_tiles;
@@ -235,9 +255,11 @@ static void free_links(Link *links, int n) {
     free(links);
 }
 
+
 static void free_rendered(Rendered *r) {
     while (r) {
         Rendered *next = r->next;
+        if (r->text) fz_drop_stext_page(ctx, r->text);
         free(r->rgba);
         free_links(r->links, r->nlinks);
         free(r);
@@ -269,6 +291,7 @@ void pdf_close(PdfDoc *d) {
     for (int i = 0; i < d->npages; i++) {
         if (d->pages[i].base.id) UnloadTexture(d->pages[i].base);
         free_links(d->pages[i].links, d->pages[i].nlinks);
+        if (d->pages[i].text) fz_drop_stext_page(ctx, d->pages[i].text);
     }
     free(d->pages);
     free(d->offs);
@@ -405,6 +428,9 @@ static fz_display_list *get_dlist(PdfDoc *d, fz_context *c, int i, Rendered *r) 
                 load_links(d, c, i, page, r);
                 d->links_sent[i] = true;
             }
+            r->has_text = true;   // NULL if it cannot be read: the page is drawn all the same
+            fz_try(c) r->text = fz_new_stext_page_from_display_list(c, d->dlist[i], NULL);
+            fz_catch(c) r->text = NULL;
         }
         fz_always(c) fz_drop_page(c, page);
         fz_catch(c) { /* d->dlist[i] stays NULL: the page failed */ }
@@ -527,6 +553,11 @@ static void collect_rendered(PdfDoc *d) {
             r->links = NULL;
             r->nlinks = 0;
         }
+        if (r->has_text && !pg->text_loaded) {
+            pg->text = r->text;
+            pg->text_loaded = true;
+            r->text = NULL;
+        }
         if (!r->rgba) {
             pg->failed = true;
             continue;
@@ -569,6 +600,209 @@ static void draw_part(Texture2D tex, Rectangle pr, float zoom, float scale, int 
     float k = zoom / scale;   // view units per pixel
     Rectangle dst = { pr.x + x0 * k, pr.y + y0 * k, w * k, h * k };
     DrawTexturePro(tex, (Rectangle){ 0, 0, (float)w, (float)h }, dst, (Vector2){ 0, 0 }, 0, WHITE);
+}
+
+// Where page i is drawn: on whole device pixels, so tiles at full resolution map 1:1 to the screen
+static Rectangle page_rect(const PdfDoc *d, int i, Rectangle area, float x_base, float dpi) {
+    const Page *pg = &d->pages[i];
+    float pw = pg->w * d->zoom, ph = pg->h * d->zoom, top = area.y + d->offs[i] - d->scroll;
+    return (Rectangle){ roundf((x_base + PAGE_PAD + (d->max_w * d->zoom - pw) / 2) * dpi) / dpi, roundf(top * dpi) / dpi, pw, ph };
+}
+
+/* ---------------------------------------------------------------- text selection */
+
+// The page under a screen point (or the nearest one), and the point on it in page coordinates
+static int page_at(const PdfDoc *d, Rectangle area, float x_base, float dpi, Vector2 p, fz_point *out, bool *inside) {
+    float y = d->scroll + (p.y - area.y);
+    int i = 0;
+    while (i + 1 < d->npages && d->offs[i + 1] - PAGE_GAP / 2 <= y) i++;
+    const Page *pg = &d->pages[i];
+    Rectangle pr = page_rect(d, i, area, x_base, dpi);
+    if (inside) *inside = CheckCollisionPointRec(p, pr);
+    *out = fz_make_point(pg->ox + clampf((p.x - pr.x) / d->zoom, 0, pg->w), pg->oy + clampf((p.y - pr.y) / d->zoom, 0, pg->h));
+    return i;
+}
+
+typedef struct { int p0, p1; fz_point a, b; } SelRange;
+
+// The selection in reading order: first page and point, last page and point
+static SelRange sel_range(const PdfDoc *d) {
+    SelRange r = { d->sel_pa, d->sel_pb, d->sel_a, d->sel_b };
+    bool same_line = fabsf(r.b.y - r.a.y) <= 2;
+    if (r.p1 < r.p0 || (r.p1 == r.p0 && (same_line ? r.b.x < r.a.x : r.b.y < r.a.y))) {
+        r = (SelRange){ d->sel_pb, d->sel_pa, d->sel_b, d->sel_a };
+    }
+    return r;
+}
+
+// The ends of the selection on page i (pages in between are whole), snapped to words or lines
+static void sel_ends(const PdfDoc *d, SelRange r, int i, fz_stext_page *text, fz_point *a, fz_point *b) {
+    const Page *pg = &d->pages[i];
+    *a = i == r.p0 ? r.a : fz_make_point(pg->ox, pg->oy);
+    *b = i == r.p1 ? r.b : fz_make_point(pg->ox + pg->w, pg->oy + pg->h);
+    if (d->sel_mode == FZ_SELECT_CHARS || !text) return;
+    fz_try(ctx) {
+        if (i == r.p0 && i == r.p1) {
+            fz_snap_selection(ctx, text, a, b, d->sel_mode);
+        } else if (i == r.p0) {
+            fz_point e = *a;
+            fz_snap_selection(ctx, text, a, &e, d->sel_mode);
+        } else if (i == r.p1) {
+            fz_point s = *b;
+            fz_snap_selection(ctx, text, &s, b, d->sel_mode);
+        }
+    }
+    fz_catch(ctx) { /* unsnapped */ }
+}
+
+static void draw_selection(const PdfDoc *d, int i, Rectangle pr) {
+    if (!d->sel) return;
+    SelRange r = sel_range(d);
+    const Page *pg = &d->pages[i];
+    if (i < r.p0 || i > r.p1 || !pg->text) return;
+    fz_point a, b;
+    sel_ends(d, r, i, pg->text, &a, &b);
+    static fz_quad quads[2048];
+    int n = 0;
+    fz_try(ctx) n = fz_highlight_selection(ctx, pg->text, a, b, quads, 2048);
+    fz_catch(ctx) n = 0;
+    Color c = { T.accent.r, T.accent.g, T.accent.b, 85 };
+    for (int k = 0; k < n; k++) {
+        fz_rect q = fz_rect_from_quad(quads[k]);
+        DrawRectangleRec((Rectangle){ pr.x + (q.x0 - pg->ox) * d->zoom, pr.y + (q.y0 - pg->oy) * d->zoom,
+                                      (q.x1 - q.x0) * d->zoom, (q.y1 - q.y0) * d->zoom }, c);
+    }
+}
+
+// Is p (page coordinates) on a line of text?
+static bool over_text(const Page *pg, fz_point p) {
+    if (!pg->text) return false;
+    for (fz_stext_block *b = pg->text->first_block; b; b = b->next) {
+        if (b->type != FZ_STEXT_BLOCK_TEXT || !fz_is_point_inside_rect(p, b->bbox)) continue;
+        for (fz_stext_line *l = b->u.t.first_line; l; l = l->next)
+            if (fz_is_point_inside_rect(p, l->bbox)) return true;
+    }
+    return false;
+}
+
+// A page's text now: kept, or read for the moment (*temp: the caller drops it)
+static fz_stext_page *text_now(PdfDoc *d, int i, bool *temp) {
+    *temp = false;
+    if (d->pages[i].text) return d->pages[i].text;
+    if (d->pages[i].failed) return NULL;
+    fz_stext_page *volatile t = NULL;
+    fz_page *volatile page = NULL;
+    pthread_mutex_lock(&d->doc_lock);   // the workers use the document under this lock
+    fz_try(ctx) {
+        if (d->dlist[i]) t = fz_new_stext_page_from_display_list(ctx, d->dlist[i], NULL);
+        else {
+            page = fz_load_page(ctx, d->doc, i);
+            t = fz_new_stext_page_from_page(ctx, page, NULL);
+        }
+    }
+    fz_always(ctx) fz_drop_page(ctx, page);
+    fz_catch(ctx) t = NULL;
+    pthread_mutex_unlock(&d->doc_lock);
+    *temp = t != NULL;
+    return t;
+}
+
+bool pdf_has_selection(const PdfDoc *d) { return d->sel; }
+
+void pdf_clear_selection(PdfDoc *d) {
+    d->sel = d->selecting = false;
+}
+
+void pdf_select_all(PdfDoc *d) {
+    const Page *last = &d->pages[d->npages - 1];
+    d->sel = true;
+    d->selecting = false;
+    d->sel_mode = FZ_SELECT_CHARS;
+    d->sel_pa = 0;
+    d->sel_a = fz_make_point(d->pages[0].ox, d->pages[0].oy);
+    d->sel_pb = d->npages - 1;
+    d->sel_b = fz_make_point(last->ox + last->w, last->oy + last->h);
+}
+
+char *pdf_selection_text(PdfDoc *d) {
+    if (!d->sel) return NULL;
+    SelRange r = sel_range(d);
+    size_t len = 0, cap = 4096;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    out[0] = '\0';
+    for (int i = r.p0; i <= r.p1; i++) {
+        bool temp;
+        fz_stext_page *text = text_now(d, i, &temp);
+        if (!text) continue;
+        fz_point a, b;
+        sel_ends(d, r, i, text, &a, &b);
+        char *volatile s = NULL;
+        fz_try(ctx) s = fz_copy_selection(ctx, text, a, b, 0);
+        fz_catch(ctx) s = NULL;
+        if (temp) fz_drop_stext_page(ctx, text);
+        if (!s) continue;
+        size_t n = strlen(s);
+        while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == ' ')) n--;   // pages end with a line break
+        if (n && len + n + 2 > cap) {
+            while (len + n + 2 > cap) cap *= 2;
+            char *grown = realloc(out, cap);
+            if (!grown) {
+                fz_free(ctx, s);
+                break;
+            }
+            out = grown;
+        }
+        if (n) {
+            if (len) out[len++] = '\n';
+            memcpy(out + len, s, n);
+            len += n;
+            out[len] = '\0';
+        }
+        fz_free(ctx, s);
+    }
+    return out;
+}
+
+// Presses and drags on the pages select text
+static void select_input(PdfDoc *d, Rectangle area, float x_base, float dpi, bool hover, bool on_bar, float max_scroll) {
+    Vector2 mouse = inp_mouse();
+    if (hover && !on_bar && inp_pressed(MOUSE_BUTTON_LEFT)) {
+        double now = GetTime();
+        bool near = fabsf(mouse.x - d->press_at.x) < 5 && fabsf(mouse.y - d->press_at.y) < 5;
+        d->clicks = near && now - d->click_t < plat_double_click_interval() ? d->clicks + 1 : 1;
+        d->click_t = now;
+        d->press_at = mouse;
+        fz_point p;
+        bool inside;
+        int i = page_at(d, area, x_base, dpi, mouse, &p, &inside);
+        d->sel = false;
+        d->sel_dragged = false;
+        if (inside) {
+            d->selecting = true;
+            d->sel_mode = d->clicks >= 3 ? FZ_SELECT_LINES : d->clicks == 2 ? FZ_SELECT_WORDS : FZ_SELECT_CHARS;
+            d->sel = d->sel_mode != FZ_SELECT_CHARS;   // a word or a line at once
+            d->sel_pa = d->sel_pb = i;
+            d->sel_a = d->sel_b = p;
+        }
+    }
+    if (!d->selecting) return;
+    if (!inp_down(MOUSE_BUTTON_LEFT)) {
+        d->selecting = false;
+        return;
+    }
+    if (fabsf(mouse.x - d->press_at.x) > 3 || fabsf(mouse.y - d->press_at.y) > 3) {
+        d->sel_dragged = true;
+        d->sel = true;
+    }
+    // past the top or bottom edge: the pages scroll under the pointer
+    float over = mouse.y < area.y ? mouse.y - area.y : mouse.y > area.y + area.height ? mouse.y - (area.y + area.height) : 0;
+    if (over != 0) {
+        d->scroll = clampf(d->scroll + over * GetFrameTime() * 12, 0, max_scroll);
+        d->animating = d->elastic = false;
+    }
+    Vector2 m = { mouse.x, clampf(mouse.y, area.y, area.y + area.height) };
+    d->sel_pb = page_at(d, area, x_base, dpi, m, &d->sel_b, NULL);
 }
 
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
@@ -645,6 +879,9 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         if (inp_key_pressed(KEY_EQUAL) || inp_key_pressed(KEY_KP_ADD)) pdf_zoom_by(d, 1.15f);
         if (inp_key_pressed(KEY_MINUS) || inp_key_pressed(KEY_KP_SUBTRACT)) pdf_zoom_by(d, 1 / 1.15f);
         if (inp_key_pressed(KEY_ZERO)) pdf_fit_width(d);
+        if (mod && inp_key_pressed(KEY_A)) pdf_select_all(d);
+        if (mod && inp_key_pressed(KEY_C) && d->sel) res.copied = pdf_selection_text(d);
+        if (inp_key_pressed(KEY_ESCAPE)) pdf_clear_selection(d);
         layout(d);
         max_scroll = fmaxf(0, d->total_h - area.height);
     }
@@ -672,6 +909,9 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     float max_scroll_x = fmaxf(0, content_w - area.width);
     d->scroll_x = clampf(d->scroll_x, 0, max_scroll_x);
     float x_base = area.x + (content_w < area.width ? (area.width - content_w) / 2 : -d->scroll_x);
+    bool on_bar = max_scroll > 0 && mouse.x >= area.x + area.width - 16;
+    if (input) select_input(d, area, x_base, dpi, hover, on_bar, max_scroll);
+    else d->selecting = false;
 
     /* ---- what should be rasterized: base images first (they show up fastest), then the
             visible tiles nearest the center, then a margin of tiles above and below */
@@ -771,10 +1011,7 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     d->nvis = 0;
     for (int i = first; i >= 0 && i <= last; i++) {
         Page *pg = &d->pages[i];
-        float top = area.y + d->offs[i] - d->scroll;
-        float ph = pg->h * d->zoom, pw = pg->w * d->zoom;
-        // on whole device pixels, so tiles at full resolution map 1:1 to the screen
-        Rectangle pr = { roundf((x_base + PAGE_PAD + (d->max_w * d->zoom - pw) / 2) * dpi) / dpi, roundf(top * dpi) / dpi, pw, ph };
+        Rectangle pr = page_rect(d, i, area, x_base, dpi);
         DrawRectangleRec((Rectangle){ pr.x + 1, pr.y + 3, pr.width, pr.height }, (Color){ 0, 0, 0, 90 });
         DrawRectangleRec(pr, WHITE);
 
@@ -792,6 +1029,11 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
                 draw_part(t->tex, pr, d->zoom, t->scale, t->x0, t->y0, t->w, t->h);
             }
         }
+        draw_selection(d, i, pr);
+        if (hover && !on_bar && (d->selecting || CheckCollisionPointRec(mouse, pr))) {   // over text: an I-beam
+            fz_point p = { pg->ox + (mouse.x - pr.x) / d->zoom, pg->oy + (mouse.y - pr.y) / d->zoom };
+            if (d->selecting || over_text(pg, p)) ui_set_cursor(MOUSE_CURSOR_IBEAM);
+        }
 
         for (int k = 0; k < pg->nlinks; k++) {
             Link *l = &pg->links[k];
@@ -808,7 +1050,7 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
             ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
             if (l->target_page >= 0) res.hover_page = l->target_page;
             else res.hover_uri = l->uri;
-            if (ui_clicked(lr, NULL)) {
+            if (ui_clicked(lr, NULL) && !d->sel_dragged) {   // a drag from a link selects its text
                 if (l->target_page >= 0) {
                     res.jumped = true;
                     res.prev_scroll = d->scroll;
@@ -837,9 +1079,15 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     // display lists of distant pages (never wait for a worker that is building one)
     if (first >= 0 && pthread_mutex_trylock(&d->doc_lock) == 0) {
         for (int i = 0; i < d->npages; i++) {
-            if (d->dlist[i] && (i < first - KEEP_DLIST || i > last + KEEP_DLIST)) {
+            if (i >= first - KEEP_DLIST && i <= last + KEEP_DLIST) continue;
+            if (d->dlist[i]) {
                 fz_drop_display_list(ctx, d->dlist[i]);
                 d->dlist[i] = NULL;
+            }
+            if (d->pages[i].text_loaded) {   // read again with the display list (copying reads it at once)
+                if (d->pages[i].text) fz_drop_stext_page(ctx, d->pages[i].text);
+                d->pages[i].text = NULL;
+                d->pages[i].text_loaded = false;
             }
         }
         pthread_mutex_unlock(&d->doc_lock);
