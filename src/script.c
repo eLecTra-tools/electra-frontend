@@ -124,6 +124,7 @@ bool script_compare(const char *actual, const char *op, const char *expected, bo
     if (!strcmp(op, ">")) return cmp > 0;
     if (!strcmp(op, ">=")) return cmp >= 0;
     if (!strcmp(op, "~")) return strstr(actual, expected) != NULL;
+    if (!strcmp(op, "!~")) return strstr(actual, expected) == NULL;
     *valid_op = false;
     return false;
 }

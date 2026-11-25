@@ -126,6 +126,8 @@ static void test_script(void) {
     CHECK(!script_compare("abc", "==", "abd", &valid));
     CHECK(script_compare("Open slide 2 of x.pdf", "~", "slide 2", &valid));
     CHECK(script_compare("pdf", "!=", "video", &valid));
+    CHECK(script_compare("Ready", "!~", "Cannot", &valid) && valid);
+    CHECK(!script_compare("Cannot play", "!~", "Cannot", &valid));
     script_compare("1", "=~", "1", &valid);
     CHECK(!valid);
 }

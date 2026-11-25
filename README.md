@@ -25,7 +25,9 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   which folder its notes are in, and the recording gets a **notes** button next to it: it opens
   the notes, or lists them when the recording was transcribed more than once (eLecTra remembers
   each PDF it writes in `polimi/notes.tsv`, kept on sign-out; older notes are found by file name
-  in the course's `Notes` folder, the output folder and the Library). The sign-in stays in eLecTra's own browser data until you sign out,
+  in the course's `Notes` folder, the output folder and the Library). A recording downloaded into the course
+  folder (with *Course recordings: Download*) gets a **play** button that plays that file, offline and
+  without Webex, from where you left it streaming; clicking the row still streams it. The sign-in stays in eLecTra's own browser data until you sign out,
   including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
   `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
   (`polimi/`). A course page read in the last 30 minutes opens as saved, without asking WeBeep and
@@ -80,7 +82,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |
 | `view library\|new\|courses\|settings` | switch views (`Cmd+1` `Cmd+2` `Cmd+3` `Cmd+,`); `courses.*` keys describe the Courses view, `config.*` (`recordings`, `documents`, `llm`, `llm_command`, `llm_mode`) the settings, `form.video` the last video added |
 | `screenshot <png>` | what is on screen |
-| `expect <key> <op> <value>` | assertion (`== != < <= > >= ~`) |
+| `expect <key> <op> <value>` | assertion (`== != < <= > >= ~ !~`; `~` contains, `!~` does not) |
 
 Labels may be prefixed with a widget kind to disambiguate: `click button:Open`, `click "field:Course"`.
 

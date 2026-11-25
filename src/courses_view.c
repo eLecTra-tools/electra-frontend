@@ -262,6 +262,26 @@ static void draw_notes_menu(Rectangle view) {
 
 // The notes button of a recording row, when it has notes: opens them, or the list of them.
 // Returns the width taken from the right.
+// A recording downloaded into the course folder plays from there: no Webex, works offline. It
+// starts where it was left when streamed.
+static float local_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
+    char path[2048];
+    courses_recording_path(rec, path, sizeof(path));
+    *on_button = false;
+    if (!FileExists(path)) return 0;
+    Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
+    *on_button = ui_hover(btn);
+    char name[320];
+    snprintf(name, sizeof(name), "Play the downloaded video: %s", rec->title);
+    if (ui_icon_button(btn, ICON_VIDEO, name, visible)) {
+        const char *stream = courses_stream_of(rec);
+        double dur = 0, t = stream ? courses_position(stream, &dur) : 0;
+        app_open(path, -1, t > 5 && (dur <= 0 || t < dur - 15) ? t : 0, true);
+    }
+    if (*on_button) ui_tooltip("Play the downloaded video (from the course folder, not from Webex)");
+    return 38;
+}
+
 static float notes_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
     NotePath paths[MAX_NOTES];
     int n = notes_of(rec, paths);
@@ -347,10 +367,11 @@ static bool recording_row(Rectangle it, const Recording *rec, bool hover, bool v
 
     float x = it.x + 54, right = it.x + it.width - 14;
     // right side: transcription, duration, then the playing position
-    bool on_button, on_notes;
+    bool on_button, on_notes, on_local;
     right -= transcribe_action(it, right + 6, rec, visible, &on_button);
     right -= notes_action(it, right + 6, rec, visible, &on_notes);
-    on_button = on_button || on_notes;
+    right -= local_action(it, right + 6, rec, visible, &on_local);
+    on_button = on_button || on_notes || on_local;
     char buf[96];
     if (rec->duration[0]) {
         ui_text_in(F.small, rec->duration, (Rectangle){ right - 64, it.y, 64, it.height }, 2, T.muted);

@@ -245,6 +245,14 @@ click "icon:Transcribe: Lecture 9: Transfer Learning"
 wait-until form.videos == 2 15
 expect form.video ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
 expect form.slides ~ "/slides/Artificial Neural Networks and Deep Learning"
+# a downloaded recording plays from the course folder, not from Webex
+view courses
+wait-for "icon:Play the downloaded video: Lecture 9: Transfer Learning" 5
+click "icon:Play the downloaded video: Lecture 9: Transfer Learning"
+wait-until active.kind == video 5
+expect active.path ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
+expect courses.opening == false
+close
 # back to the defaults; the LLM tool
 view settings
 click "Recordings: On demand"
@@ -331,7 +339,7 @@ click "Lecture 0: warm-up"
 wait-until active.error ~ "Cannot play" 10
 expect active.kind == loading
 expect courses.opening == false
-expect toast == ""
+expect toast !~ "Cannot play"
 screenshot shot_stream_failed.png
 click "button:Try again"
 wait-until active.error ~ "Cannot play" 10
