@@ -9,8 +9,9 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
   *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such
   as Webex's camera tile, and it plays enlarged beside the video (bicubic filtering), outlined on the
-  original. The region is remembered for the next video; the toolbar hides it or picks another one
-  (`Esc` cancels picking).
+  original. The magnifier always picks a new region; while picking, the previous one (also from the
+  last video: Webex keeps the camera in the same corner) is outlined and **Use the previous region**
+  (`Enter`) takes it back. The toolbar hides the region or picks another one; `Esc` cancels picking.
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
 - **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
   credentials, on the university's own page in a small window), then browse your WeBeep courses by

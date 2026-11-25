@@ -1037,13 +1037,7 @@ static void draw_video_toolbar(Rectangle r, Tab *tab) {
         rx -= 34;
         if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Choose another region", !tab->zoom_pick)) tab->zoom_pick = true;
     } else if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_IN, tab->zoom_pick ? "Drag over the picture" : "Zoom a region", true)) {
-        if (tab->zoom_pick) tab->zoom_pick = false;
-        else if (A.last_zoom.width > 0) {   // the same place as last time (Webex puts the camera in the same corner)
-            tab->zoom = A.last_zoom;
-            tab->zoom_on = true;
-        } else {
-            tab->zoom_pick = true;
-        }
+        tab->zoom_pick = !tab->zoom_pick;   // a new region; the previous one is offered while picking
     }
     toolbar_title(r, video_title(v), left, rx);
 }
@@ -1190,19 +1184,45 @@ static Rectangle zoom_drag_rect(Rectangle pic) {
     return (Rectangle){ fminf(ZP.from.x, x1), fminf(ZP.from.y, y1), fabsf(x1 - ZP.from.x), fabsf(y1 - ZP.from.y) };
 }
 
-// Picking: a rectangle dragged over the picture becomes the zoomed region
+static void zoom_use(Tab *tab, Rectangle region) {
+    tab->zoom = region;
+    tab->zoom_on = true;
+    tab->zoom_pick = ZP.dragging = false;
+    A.last_zoom = region;
+    app_save_settings();
+}
+
+// Picking: a rectangle dragged over the picture becomes the zoomed region. The previous one (of
+// this tab, or the last one zoomed: Webex puts the camera in the same corner) is outlined, and
+// "Use the previous region" (Enter) takes it again.
 static void zoom_pick(Tab *tab, Rectangle pic, Rectangle view) {
     Video *v = tab->video;
     if (inp_key_pressed(KEY_ESCAPE)) {
         tab->zoom_pick = ZP.dragging = false;
         return;
     }
+    Rectangle prev = tab->zoom.width > 0 ? tab->zoom : A.last_zoom;
+    bool has_prev = prev.width > 0;
+    if (has_prev && !ZP.dragging) {
+        Rectangle pr = { pic.x + prev.x * pic.width, pic.y + prev.y * pic.height, prev.width * pic.width, prev.height * pic.height };
+        DrawRectangleLinesEx(pr, 1, (Color){ 255, 255, 255, 150 });
+        if (inp_key_pressed(KEY_ENTER) || inp_key_pressed(KEY_KP_ENTER)) {
+            zoom_use(tab, prev);
+            return;
+        }
+    }
     const char *hint = "Drag over the part of the video to zoom  -  Esc cancels";
-    float hw = ui_measure(F.ui, hint).x + 32;
-    Rectangle banner = { view.x + (view.width - hw) / 2, view.y + 14, hw, 32 };
+    const char *use = "Use the previous region";
+    float bw = has_prev ? ui_measure(F.ui, use).x + 28 : 0;
+    float hw = ui_measure(F.ui, hint).x + 32 + (has_prev ? bw + 8 : 0);
+    Rectangle banner = { view.x + (view.width - hw) / 2, view.y + 14, hw, 36 };
     ui_rounded(banner, 0.5f, (Color){ 0, 0, 0, 190 });
-    ui_text_in(F.ui, hint, banner, 1, WHITE);
-    bool over = ui_hover(pic);
+    ui_text_in(F.ui, hint, (Rectangle){ banner.x + 16, banner.y, hw - 32 - (has_prev ? bw + 8 : 0), banner.height }, 0, WHITE);
+    if (has_prev && ui_button((Rectangle){ banner.x + banner.width - bw - 4, banner.y + 4, bw, 28 }, use, BTN_SECONDARY, ICON_NONE)) {
+        zoom_use(tab, prev);
+        return;
+    }
+    bool over = ui_hover(pic) && !ui_hover(banner);
     if (over || ZP.dragging) ui_set_cursor(MOUSE_CURSOR_CROSSHAIR);
     ui_register("item", "zoom picture", NULL, pic, true);
     if (!ZP.dragging && over && inp_pressed(MOUSE_BUTTON_LEFT)) {
@@ -1218,11 +1238,7 @@ static void zoom_pick(Tab *tab, Rectangle pic, Rectangle view) {
     // at least a few pixels of the video, or it was a click
     float px_w = r.width / pic.width * video_width(v), px_h = r.height / pic.height * video_height(v);
     if (r.width < 6 || r.height < 6 || px_w < 8 || px_h < 8) return;
-    tab->zoom = (Rectangle){ (r.x - pic.x) / pic.width, (r.y - pic.y) / pic.height, r.width / pic.width, r.height / pic.height };
-    tab->zoom_on = true;
-    tab->zoom_pick = false;
-    A.last_zoom = tab->zoom;
-    app_save_settings();
+    zoom_use(tab, (Rectangle){ (r.x - pic.x) / pic.width, (r.y - pic.y) / pic.height, r.width / pic.width, r.height / pic.height });
 }
 
 static void draw_video(Rectangle view, Tab *tab) {

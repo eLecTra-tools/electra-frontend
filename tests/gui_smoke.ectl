@@ -155,19 +155,34 @@ expect active.playing == false
 # (experimental) zooming a region: dragged over the picture (coordinates of this window), it
 # shows enlarged beside the video; hidden and shown again, the same region comes back
 click "icon:Zoom a region"
-expect active.zoom_pick == true
+expect active.region_pick == true
 drag 945 160 1300 360
-expect active.zoom_pick == false
-expect active.zoom == "0.675 0.037 0.325 0.345"
+expect active.region_pick == false
+expect active.region == "0.675 0.037 0.325 0.345"
 screenshot shot_zoom.png
 click "icon:Hide the zoomed region"
-expect active.zoom == ""
+expect active.region == ""
+# zooming again picks a new region; the previous one can be taken back
 click "icon:Zoom a region"
-expect active.zoom == "0.675 0.037 0.325 0.345"
+expect active.region_pick == true
+drag 400 400 700 600
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
 click "icon:Choose another region"
 key escape
-expect active.zoom_pick == false
-expect active.zoom == "0.675 0.037 0.325 0.345"
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Hide the zoomed region"
+click "icon:Zoom a region"
+screenshot shot_zoom_pick.png
+click "button:Use the previous region"
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Hide the zoomed region"
+click "icon:Zoom a region"
+key enter
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
 click "icon:Hide the zoomed region"
 
 # ---- minimal (Preview-like) mode

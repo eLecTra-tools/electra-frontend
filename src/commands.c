@@ -303,8 +303,8 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
             if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
             if (!strcmp(k, "buffering")) return OUT("%s", video_buffering(t->video) ? "true" : "false");
-            if (!strcmp(k, "zoom_pick")) return OUT("%s", t->zoom_pick ? "true" : "false");
-            if (!strcmp(k, "zoom")) {   // the zoomed region shown, as 0..1 of the frame: "x y w h"
+            if (!strcmp(k, "region_pick")) return OUT("%s", t->zoom_pick ? "true" : "false");
+            if (!strcmp(k, "region")) {   // the zoomed region shown, as 0..1 of the frame: "x y w h"
                 if (!t->zoom_on) return OUT("%s", "");
                 char z[96];
                 snprintf(z, sizeof(z), "%.3f %.3f %.3f %.3f", t->zoom.x, t->zoom.y, t->zoom.width, t->zoom.height);
