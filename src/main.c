@@ -243,10 +243,12 @@ const char *app_copied_text(void) { return copied ? copied : ""; }
 Tab *app_active_tab(void) { return A.ntabs ? &A.tabs[A.active] : NULL; }
 
 const char *app_tab_title(const Tab *t) {
-    return t->kind == TAB_PDF ? pdf_title(t->pdf) : t->kind == TAB_VIDEO ? video_title(t->video) : t->pending->title;
+    return t->kind == TAB_PDF ? pdf_title(t->pdf) : t->kind == TAB_VIDEO ? video_title(t->video)
+         : t->kind == TAB_COURSE ? t->course->name : t->pending->title;
 }
 const char *app_tab_path(const Tab *t) {
-    return t->kind == TAB_PDF ? pdf_path(t->pdf) : t->kind == TAB_VIDEO ? video_path(t->video) : t->pending->path;
+    return t->kind == TAB_PDF ? pdf_path(t->pdf) : t->kind == TAB_VIDEO ? video_path(t->video)
+         : t->kind == TAB_COURSE ? t->course->path : t->pending->path;
 }
 
 static void remember_position(void) {
@@ -344,9 +346,46 @@ static void add_stream(StreamReady *s) {
     A.last_activity = GetTime();
 }
 
+// The index in CO.courses of the course with this id, -1 if it is not in the list
+static int course_index(int id) {
+    for (int i = 0; i < CO.ncourses; i++) if (CO.courses[i].id == id) return i;
+    return -1;
+}
+
+void app_open_course(int i) {
+    if (i < 0 || i >= CO.ncourses) return;
+    char path[32];
+    snprintf(path, sizeof(path), "course:%d", CO.courses[i].id);
+    int k = find_tab(path);
+    if (k < 0) {
+        if (A.ntabs == MAX_TABS) {
+            toast(true, "Too many open tabs; close one first", NULL);
+            return;
+        }
+        CourseTab *c = calloc(1, sizeof(*c));
+        if (!c) return;
+        c->id = CO.courses[i].id;
+        snprintf(c->path, sizeof(c->path), "%s", path);
+        snprintf(c->name, sizeof(c->name), "%s", CO.courses[i].name);
+        k = insert_tab((Tab){ .kind = TAB_COURSE, .course = c });
+    }
+    A.active = k;
+    A.view = VIEW_LIBRARY;
+    courses_open(i);   // shown as saved when it was read moments ago
+}
+
 // Opens path (PDF or video) in a tab, jumping to page / seeking to seconds when >= 0
 bool app_open(const char *path, int page, double seconds, bool remember) {
     if (remember) remember_position();
+    if (!strncmp(path, "course:", 7)) {   // a course's page
+        int i = course_index(atoi(path + 7));
+        if (i < 0) {
+            toast(true, "That course is not in your course list any more", NULL);
+            return false;
+        }
+        app_open_course(i);
+        return true;
+    }
     bool is_video = is_video_file(path);
 
     int i = find_tab(path);
@@ -388,6 +427,7 @@ void app_close_tab(int i) {
     if (i < 0 || i >= A.ntabs) return;
     Tab *t = &A.tabs[i];
     if (t->kind == TAB_PDF) pdf_close(t->pdf);
+    else if (t->kind == TAB_COURSE) free(t->course);
     else if (t->kind == TAB_LOADING) {   // closing it stops the opening
         if (!t->pending->failed && !strcmp(CO.opening, t->pending->key)) courses_cancel_play();
         free(t->pending);
@@ -956,7 +996,8 @@ static void draw_tabs(Rectangle r) {
         }
         int icon = ICON_DOC;
         Color ic = T.accent;
-        if (A.tabs[i].kind != TAB_PDF) { icon = ICON_VIDEO; ic = T.teal; }
+        if (A.tabs[i].kind == TAB_COURSE) icon = ICON_COURSES;
+        else if (A.tabs[i].kind != TAB_PDF) { icon = ICON_VIDEO; ic = T.teal; }
         else if (!in_library(app_tab_path(&A.tabs[i]))) { icon = ICON_SLIDES; ic = T.teal; }
         if (A.tabs[i].kind == TAB_LOADING && !A.tabs[i].pending->failed)
             ui_spinner((Vector2){ t.x + 17.5f, t.y + t.height / 2 }, 6, T.teal);
@@ -1575,6 +1616,10 @@ static void draw_library_view(Rectangle r) {
         if (t && t->kind == TAB_PDF) draw_pdf(view, t->pdf);
     } else if (t->kind == TAB_LOADING) {
         draw_loading(tb, view, t->pending);
+    } else if (t->kind == TAB_COURSE) {   // the course's page brings its own header
+        int i = course_index(t->course->id);
+        if (i >= 0 && CO.open != i) courses_open(i);   // its recordings and files, as saved
+        draw_course_tab((Rectangle){ r.x, y, r.width, r.y + r.height - y }, t->course);
     } else {
         draw_video_toolbar(tb, t);
         draw_video(view, t);

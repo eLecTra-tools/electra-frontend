@@ -25,7 +25,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
   credentials, on the university's own page in a window wide enough to show its QR code; resize
   or move it and it opens like that next time), then browse your WeBeep courses by
-  academic year and each course's recordings (from RecMan and Webex links on the course page). A
+  academic year; a course opens in a tab of its own, beside your documents and videos (its arrow goes back
+  to the list, the tab stays), with its recordings (from RecMan and Webex links on the course page). A
   recording streams into a player tab without being downloaded and resumes where you left it; the
   tab opens at once with a loader while Webex is asked for the link (closing it stops the opening;
   if the recording cannot be played, the tab says why and offers to try again), and an expired

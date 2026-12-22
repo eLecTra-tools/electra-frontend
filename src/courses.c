@@ -1809,6 +1809,13 @@ void courses_sign_out(void) {
 void courses_open(int i) {
     if (i < 0 || i >= CO.ncourses) return;
     if (CO.open != i) {
+        // another course's page being read would land in this one's place (tabs switch directly)
+        if (op.kind == OP_COURSE) {
+            task_cancel();
+            op.kind = OP_NONE;
+        }
+        if (pending.kind == OP_COURSE) pending.kind = OP_NONE;
+        CO.course_loading = CO.materials_loading = false;
         CO.open = i;
         CO.course_error[0] = '\0';
         load_course(CO.courses[i].id);

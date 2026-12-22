@@ -15,7 +15,7 @@
 #define SIDEBAR_W 248.0f
 
 enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES, VIEW_SETTINGS };
-enum { TAB_PDF, TAB_VIDEO, TAB_LOADING };
+enum { TAB_PDF, TAB_VIDEO, TAB_LOADING, TAB_COURSE };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
 typedef struct { char path[PATH_LEN]; float scroll; double time; } HistEntry;
@@ -28,11 +28,18 @@ typedef struct {
     char error[512];
     bool failed;
 } Pending;
+// A course's page (its recordings and materials) in a tab of its own
+typedef struct {
+    int id;                  // the WeBeep course id
+    char path[32];           // "course:<id>": what tabs and the history know it by
+    char name[256];
+} CourseTab;
 typedef struct {
     int kind;
     PdfDoc *pdf;
     Video *video;
     Pending *pending;
+    CourseTab *course;
     // (experimental) a video's zoomed region, shown beside it: 0..1 of the frame's width and height
     Rectangle zoom;
     bool zoom_on;            // shown
@@ -112,10 +119,12 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
 void app_add_video(const char *path);
 bool app_start_job(void);
 void app_set_sidebar(bool open);
-void app_close_find(void);   // the find bar of the document toolbar
+void app_close_find(void);
+void app_open_course(int i);   // course i of the list (CO.courses) in its tab, opened or brought to the front   // the find bar of the document toolbar
 
 // courses_view.c
-void draw_courses_view(Rectangle r);
+void draw_courses_view(Rectangle r);   // the course list
+void draw_course_tab(Rectangle r, const CourseTab *c);   // a course's page in its tab
 void draw_settings_view(Rectangle r);
 void app_config_path(char *out, int outlen);   // the settings file shared with electra
 void app_config_changed(void);                 // after CFG was saved

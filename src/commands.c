@@ -97,10 +97,14 @@ static void courses_json(SB *sb) {
     sb_printf(sb, ",\"materials\":%d,\"downloads\":%d}", CO.nmaterials, courses_downloads_active());
 }
 
+static const char *tab_kind(const Tab *t) {
+    return t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : t->kind == TAB_COURSE ? "course" : "loading";
+}
+
 static void tab_json(SB *sb, int i) {
     Tab *t = &A.tabs[i];
     sb_printf(sb, "{\"index\":%d,\"kind\":", i + 1);
-    sb_json_str(sb, t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
+    sb_json_str(sb, tab_kind(t));
     sb_puts(sb, ",\"title\":");
     sb_json_str(sb, app_tab_title(t));
     sb_puts(sb, ",\"path\":");
@@ -117,6 +121,8 @@ static void tab_json(SB *sb, int i) {
     } else if (t->kind == TAB_LOADING) {
         sb_puts(sb, ",\"error\":");
         sb_json_str(sb, t->pending->error);
+    } else if (t->kind == TAB_COURSE) {
+        sb_printf(sb, ",\"course\":%d", t->course->id);
     } else {
         Video *v = t->video;
         sb_puts(sb, ",\"time\":");
@@ -298,7 +304,7 @@ static bool state_value(const char *key, char *out, int len) {
         const char *k = key + 7;
         if (!strcmp(k, "index")) return OUT("%d", t ? A.active + 1 : 0);
         if (!t) return OUT("%s", "");
-        if (!strcmp(k, "kind")) return OUT("%s", t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
+        if (!strcmp(k, "kind")) return OUT("%s", tab_kind(t));
         if (!strcmp(k, "error")) return OUT("%s", t->kind == TAB_LOADING ? t->pending->error : "");
         if (!strcmp(k, "title")) return OUT("%s", app_tab_title(t));
         if (!strcmp(k, "path")) return OUT("%s", app_tab_path(t));

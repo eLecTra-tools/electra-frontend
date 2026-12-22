@@ -159,11 +159,7 @@ static void draw_course_list(Rectangle r, float top) {
             ui_text_in(F.small, c->detail, (Rectangle){ it.x + 48, it.y + 29, it.width - 90, 18 }, 0, T.muted);
             ui_icon(ICON_CHEVRON, (Rectangle){ it.x + it.width - 30, it.y + 19, 16, 16 }, T.faint);
             bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
-            if (ui_clicked(it, visible ? c->name : NULL) && ui_hover(list)) {
-                courses_open(i);
-                course_scroll = 0;
-                scrolled_course = i;
-            }
+            if (ui_clicked(it, visible ? c->name : NULL) && ui_hover(list)) app_open_course(i);   // in its own tab
         }
     }
     EndScissorMode();
@@ -750,18 +746,18 @@ static void draw_course(Rectangle r, float top) {
     draw_delete_confirm(r);
 }
 
-void draw_courses_view(Rectangle r) {
+// The course list (the Courses view), or the open course's page (in its tab)
+static void draw_page(Rectangle r, bool course) {
     DrawRectangleRec(r, T.bg);
     float pad = 28;
-    bool course = CO.open >= 0;
     Course *c = course ? &CO.courses[CO.open] : NULL;
     if (!course) menu_key[0] = del_key[0] = '\0';
     float tx;
     if (course) {
         tx = header(r, "", "");
         Rectangle back = { tx - 6, r.y + 20, 30, 30 };
-        if (ui_icon_button(back, ICON_BACK, "All courses", true)) {
-            courses_close();
+        if (ui_icon_button(back, ICON_BACK, "All courses", true)) {   // the list; this tab stays
+            A.view = VIEW_COURSES;
             return;
         }
         ui_text_in(F.title, c->name, (Rectangle){ back.x + 38, r.y + 18, r.width - (back.x + 38 - r.x) - 150, 34 }, 0, T.text);
@@ -812,4 +808,16 @@ void draw_courses_view(Rectangle r) {
     }
     if (course) draw_course(r, top);
     else draw_course_list(r, top);
+}
+
+void draw_courses_view(Rectangle r) { draw_page(r, false); }
+
+void draw_course_tab(Rectangle r, const CourseTab *t) {
+    if (CO.open < 0 || CO.courses[CO.open].id != t->id) {   // signed out, or no longer in the list
+        DrawRectangleRec(r, T.bg);
+        centered_message(r, ICON_COURSES, t->name, "This course is not in your course list now.",
+                         "Sign in to WeBeep in Courses to see it again.");
+        return;
+    }
+    draw_page(r, true);
 }
