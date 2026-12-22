@@ -10,7 +10,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
   Over the seek bar (or dragging it) a small picture shows the video at that time: the keyframe
-  before it, read straight from where the video's index puts it (one small request for a stream). A
+  before it, read straight from where the video's index, or for Webex's fragmented files their list of
+  fragments (about 30 s each), puts it (one small request for a stream). A
   storyboard of pictures across the video fills in the background (for a stream once it has played
   a while with plenty buffered), so a nearby picture shows at once while the exact one comes.
   While a video plays the computer does not go to sleep or turn the screen off by itself (during a

@@ -75,7 +75,7 @@ ICONSET   := build/eLecTra.iconset
 
 app: $(TARGET) packaging/Info.plist
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(ICONSET)
-	cp $(TARGET) $(APP)/Contents/MacOS/
+	cp $(TARGET) $(APP)/Contents/MacOS/.new && mv -f $(APP)/Contents/MacOS/.new $(APP)/Contents/MacOS/$(TARGET)   # a running copy keeps its own
 	sed -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/' -e 's/@VERSION@/$(VERSION)/' \
 	    -e "s/@MIN_MACOS@/$$(otool -l $(TARGET) | awk '/minos/ { print $$2; exit }')/" packaging/Info.plist > $(APP)/Contents/Info.plist
 	plutil -lint -s $(APP)/Contents/Info.plist

@@ -24,7 +24,7 @@ LIMIT=$(python3 -c "print(int($DUR * 1.6 + 15))")
 # server <name> <slow_http options...>: starts one, its port in $TMP/<name>.port
 server() {
     local name="$1"; shift
-    python3 "$HERE/slow_http.py" "$VIDEO" "$@" > "$TMP/$name.port" &
+    python3 "$HERE/slow_http.py" "${FILE:-$VIDEO}" "$@" > "$TMP/$name.port" &
     SERVERS+=($!)
 }
 url() {
@@ -38,6 +38,13 @@ server dips    --rate $((RATE * 5 / 2)) --dip 8,20,0.15            # long slow p
 server close   --rate $((RATE * 2)) --close-at $((SIZE * 2 / 5))   # the server closes the connection early
 server refuse  --rate $((RATE * 2)) --refuse-at $((SIZE * 2 / 5))  # the link expires (403)
 server slow    --rate $((RATE / 2))                                # a seek on a slow connection
+if [[ -n $THUMB ]]; then
+    # as Webex records: frames listed fragment by fragment ("sidx" lists the fragments); and without that list
+    ffmpeg -v error -y -i "$VIDEO" -c copy -movflags +dash+global_sidx+frag_keyframe "$TMP/frag.mp4"
+    ffmpeg -v error -y -i "$VIDEO" -c copy -movflags +empty_moov+default_base_moof+frag_keyframe "$TMP/nolist.mp4"
+    FILE="$TMP/frag.mp4" server frag --rate $((RATE * 20)) --latency 0.2
+    FILE="$TMP/nolist.mp4" server nolist --rate $((RATE * 20)) --latency 0.2
+fi
 [[ -n $THUMB ]] && server thumb --rate $((RATE * 20)) --latency 0.2 # seek bar previews from a distant server
 
 # scenario <name> <test_stream options...>
@@ -53,8 +60,11 @@ scenario close  "$LIMIT" --finish --max-stops 0
 scenario refuse "$LIMIT" --fail
 scenario slow   12 --seek 4:$(python3 -c "print(int($DUR * 0.7))") --max-seek 3
 if [[ -n $THUMB ]]; then   # each picture within 1.5 s, while the player reads ahead from the same server
-    "$THUMB" "$(url thumb)" 5 30 12 20 --max 1.5 > "$TMP/thumb.out" 2>&1 &
-    NAMES+=("thumb:$!")
+    for name in thumb frag nolist; do
+        max=1.5; [[ $name == nolist ]] && max=5   # searched for, not looked up
+        "$THUMB" "$(url $name)" 5 30 12 20 --max $max --near 4 > "$TMP/$name.out" 2>&1 &
+        NAMES+=("$name:$!")
+    done
 fi
 
 failed=0

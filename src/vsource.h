@@ -11,6 +11,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 
 typedef struct {
     int64_t pos;             // byte offset in the file
@@ -22,8 +23,10 @@ typedef struct VSource {
     atomic_int refs;
     char *url;
     AVCodecParameters *par;  // the video stream's
-    VKeyframe *kf;           // by time; none: the input has no index (vthumb opens it and seeks)
-    int nkf;
+    VKeyframe *kf;           // by time; none: the index does not cover the whole video (a fragmented
+    int nkf;                 // MP4, as Webex's, lists its frames fragment by fragment) or there is none
+    bool fragments;          // kf are fragments starting with a keyframe (vthumb reads their list)
+    unsigned track;          // ...of this track
     double duration;
 } VSource;
 

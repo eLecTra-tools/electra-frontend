@@ -727,8 +727,12 @@ VSource *vsource_new(const char *url, AVFormatContext *fmt, int vidx, double sta
         return NULL;
     }
     int n = avformat_index_get_entries_count(st);
-    s->kf = n > 0 ? malloc(sizeof(VKeyframe) * n) : NULL;
     double tb = av_q2d(st->time_base);
+    // A fragmented MP4 (Webex's recordings) only has the frames of the fragments read so far here:
+    // taken for the whole list, every later time would show the last of those
+    const AVIndexEntry *last = n > 0 ? avformat_index_get_entry(st, n - 1) : NULL;
+    if (!last || (duration > 0 && last->timestamp * tb - start < duration - 5)) return s;
+    s->kf = malloc(sizeof(VKeyframe) * n);
     for (int i = 0; s->kf && i < n; i++) {
         const AVIndexEntry *e = avformat_index_get_entry(st, i);
         if (!e || !(e->flags & AVINDEX_KEYFRAME) || e->size <= 0 || e->pos < 0) continue;
