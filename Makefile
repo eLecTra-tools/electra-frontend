@@ -117,6 +117,7 @@ TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings
 TEST_AHEAD  := build/test_video_ahead.mp4
 STREAM_SRC  := tests/test_stream.c src/vdec.c
+THUMB_SRC   := tests/test_thumb.c src/vthumb.c src/vdec.c
 # a 40 s lecture at about 60 kB/s, its index first (as Webex serves recordings), for test-stream
 TEST_LECTURE := build/test_lecture.mp4
 
@@ -127,6 +128,8 @@ build/test_vdec$(1): $(VDEC_SRC) src/vdec.h | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(VDEC_SRC) $$(LDFLAGS) $$(FFLIBS)
 build/test_stream$(1): $(STREAM_SRC) src/vdec.h | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(STREAM_SRC) $$(LDFLAGS) $$(FFLIBS)
+build/test_thumb$(1): $(THUMB_SRC) src/vdec.h src/vthumb.h src/vsource.h | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(THUMB_SRC) $$(LDFLAGS) $$(FFLIBS)
 endef
 $(eval $(call unit_tests,,))
 $(eval $(call unit_tests,_asan,$(SAN_asan)))
@@ -157,11 +160,11 @@ test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
 	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 
-test-stream: build/test_stream $(TEST_LECTURE)
-	tests/stream_tests.sh ./build/test_stream $(TEST_LECTURE)
+test-stream: build/test_stream build/test_thumb $(TEST_LECTURE)
+	tests/stream_tests.sh ./build/test_stream $(TEST_LECTURE) ./build/test_thumb
 
-test-stream-tsan: build/test_stream_tsan $(TEST_LECTURE)
-	$(SAN_ENV) tests/stream_tests.sh ./build/test_stream_tsan $(TEST_LECTURE)
+test-stream-tsan: build/test_stream_tsan build/test_thumb_tsan $(TEST_LECTURE)
+	$(SAN_ENV) tests/stream_tests.sh ./build/test_stream_tsan $(TEST_LECTURE) ./build/test_thumb_tsan
 
 test-all: test test-asan test-tsan
 

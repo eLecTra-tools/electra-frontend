@@ -59,6 +59,8 @@ double vdec_wait_progress(VDec *d, double clock);
 // Media time up to which data is read (INFINITY once the whole input is in)
 double vdec_buffered_until(VDec *d);
 const char *vdec_url(const VDec *d);
+struct VSource;
+struct VSource *vdec_source(const VDec *d);   // for seek bar previews (vsource.h): retain it to keep it
 
 typedef struct {
     double ahead;            // seconds read ahead of the playing position

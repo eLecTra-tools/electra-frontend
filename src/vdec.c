@@ -6,6 +6,7 @@
 // read-ahead covers slow patches. The reader also watches the connection: no bytes for
 // STALL_SECONDS and it resumes reading where it was (a new HTTP request), then reopens the input.
 #include "vdec.h"
+#include "vsource.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavfilter/avfilter.h>
@@ -45,6 +46,7 @@ typedef struct {
 
 struct VDec {
     char *url;
+    VSource *source;         // for seek bar previews
     AVFormatContext *fmt;    // reader thread only (after opening)
     AVCodecContext *vctx, *actx;   // decoder thread only (after opening)
     int vidx, aidx;
@@ -637,6 +639,7 @@ VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool 
     d->w = d->vctx->width;
     d->h = d->vctx->height;
     if (d->w <= 0 || d->h <= 0) { why = "invalid video size"; goto fail; }
+    d->source = vsource_new(path, d->fmt, d->vidx, d->start, d->duration);   // NULL: previews do without
     if (d->w > MAX_SIDE) {
         d->h = (int)((double)d->h * MAX_SIDE / d->w) & ~1;
         d->w = MAX_SIDE;
@@ -700,12 +703,68 @@ void vdec_close(VDec *d) {
     av_frame_free(&d->st_frame);
     free(d->st_buf);
     free(d->url);
+    vsource_release(d->source);
     pthread_cond_destroy(&d->wake);
     pthread_mutex_destroy(&d->lock);
     free(d);
 }
 
 const char *vdec_url(const VDec *d) { return d->url; }
+VSource *vdec_source(const VDec *d) { return d->source; }
+
+/* ---------------------------------------------------------------- preview sources (vsource.h) */
+
+VSource *vsource_new(const char *url, AVFormatContext *fmt, int vidx, double start, double duration) {
+    VSource *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    atomic_init(&s->refs, 1);
+    s->url = strdup(url);
+    s->par = avcodec_parameters_alloc();
+    s->duration = duration;
+    AVStream *st = fmt->streams[vidx];
+    if (!s->url || !s->par || avcodec_parameters_copy(s->par, st->codecpar) < 0) {
+        vsource_release(s);
+        return NULL;
+    }
+    int n = avformat_index_get_entries_count(st);
+    s->kf = n > 0 ? malloc(sizeof(VKeyframe) * n) : NULL;
+    double tb = av_q2d(st->time_base);
+    for (int i = 0; s->kf && i < n; i++) {
+        const AVIndexEntry *e = avformat_index_get_entry(st, i);
+        if (!e || !(e->flags & AVINDEX_KEYFRAME) || e->size <= 0 || e->pos < 0) continue;
+        double t = e->timestamp * tb - start;
+        if (s->nkf && t <= s->kf[s->nkf - 1].t) continue;   // in time order, once each
+        s->kf[s->nkf++] = (VKeyframe){ e->pos, e->size, t };
+    }
+    return s;
+}
+
+VSource *vsource_retain(VSource *s) {
+    if (s) atomic_fetch_add(&s->refs, 1);
+    return s;
+}
+
+void vsource_release(VSource *s) {
+    if (!s || atomic_fetch_sub(&s->refs, 1) != 1) return;
+    free(s->url);
+    avcodec_parameters_free(&s->par);
+    free(s->kf);
+    free(s);
+}
+
+int vsource_keyframe_at(const VSource *s, double t) {
+    int lo = 0, hi = s->nkf - 1, found = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (s->kf[mid].t <= t) {
+            found = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return found < 0 && s->nkf ? 0 : found;
+}
 
 int vdec_width(const VDec *d) { return d->w; }
 int vdec_height(const VDec *d) { return d->h; }

@@ -2,10 +2,11 @@
 # stream_tests.sh - plays a test lecture from tests/slow_http.py through faults, in real time, all
 # scenarios at once (about a minute). Used by `make test-stream`.
 #
-#   tests/stream_tests.sh <test_stream binary> <lecture.mp4>
+#   tests/stream_tests.sh <test_stream binary> <lecture.mp4> [<test_thumb binary>]
 set -u
 BIN="$1"
 VIDEO="$2"
+THUMB="${3:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/electra-stream.XXXXXX")"
 SERVERS=()
@@ -37,6 +38,7 @@ server dips    --rate $((RATE * 5 / 2)) --dip 8,20,0.15            # long slow p
 server close   --rate $((RATE * 2)) --close-at $((SIZE * 2 / 5))   # the server closes the connection early
 server refuse  --rate $((RATE * 2)) --refuse-at $((SIZE * 2 / 5))  # the link expires (403)
 server slow    --rate $((RATE / 2))                                # a seek on a slow connection
+[[ -n $THUMB ]] && server thumb --rate $((RATE * 20)) --latency 0.2 # seek bar previews from a distant server
 
 # scenario <name> <test_stream options...>
 NAMES=()
@@ -50,13 +52,17 @@ scenario dips   "$LIMIT" --finish --max-stops 3 --max-gaps 6
 scenario close  "$LIMIT" --finish --max-stops 0
 scenario refuse "$LIMIT" --fail
 scenario slow   12 --seek 4:$(python3 -c "print(int($DUR * 0.7))") --max-seek 3
+if [[ -n $THUMB ]]; then   # each picture within 1.5 s, while the player reads ahead from the same server
+    "$THUMB" "$(url thumb)" 5 30 12 20 --max 1.5 > "$TMP/thumb.out" 2>&1 &
+    NAMES+=("thumb:$!")
+fi
 
 failed=0
 for entry in "${NAMES[@]}"; do
     name="${entry%%:*}"
     pid="${entry##*:}"
     if wait "$pid"; then status=ok; else status=FAILED; failed=1; fi
-    printf '%-7s %-6s %s\n' "$name" "$status" "$(grep '^stream:' "$TMP/$name.out")"
+    printf '%-7s %-6s %s\n' "$name" "$status" "$(grep -E '^(stream|thumb):' "$TMP/$name.out")"
     [[ $status == ok ]] || grep '^FAIL' "$TMP/$name.out" | sed 's/^/        /'
 done
 [[ $failed == 0 ]] && echo "stream: all scenarios passed" || echo "stream: some scenarios failed (logs in $TMP)"

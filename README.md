@@ -9,8 +9,10 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
-  Over the seek bar (or dragging it) a small picture shows the video at that time (the keyframe
-  before it: read with a second connection for a stream, once the pointer rests a moment).
+  Over the seek bar (or dragging it) a small picture shows the video at that time: the keyframe
+  before it, read straight from where the video's index puts it (one small request for a stream). A
+  storyboard of pictures across the video fills in the background (for a stream once it has played
+  a while with plenty buffered), so a nearby picture shows at once while the exact one comes.
   While a video plays the computer does not go to sleep or turn the screen off by itself (during a
   transcription or downloads it stays awake too, but the screen may turn off).
   *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such

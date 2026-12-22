@@ -33,7 +33,9 @@ struct Video {
     VThumb *thumbs;          // seek bar previews, from the first one asked for
     unsigned char *pbuf;
     Texture2D ptex;          // the preview shown last
-    double p_at;             // the time of its frame, -1 none
+    unsigned p_pic;          // which picture it is (vthumb's id), 0 none
+    double p_at;             // the time of its frame
+    double played;           // seconds played (a stream's storyboard starts after a while)
     // ---- shared with the audio callback, protected by audio_lock
     bool playing;
     bool waiting;            // a stream waits for data: the sound stops too, keeping its place
@@ -145,6 +147,8 @@ void video_close(Video *v) {
     free(v);
 }
 
+static bool preview_init(Video *v);   // the thumbnailer, from the first time it is needed
+
 void video_update(Video *v) {
     double now = GetTime();
     double dt = fmin(now - v->last_t, 0.25);
@@ -176,6 +180,15 @@ void video_update(Video *v) {
         } else if (!audible && vdec_has_audio(v->dec)) {
             vdec_skip_audio(v->dec, v->clock);   // nobody plays it: don't let it fill up and stall decoding
         }
+    }
+
+    // a stream played for a while with plenty buffered: its storyboard fills meanwhile, so the first
+    // look at the seek bar already has pictures (and never at the cost of playback)
+    if (playing && !v->buffering) v->played += dt;
+    if (!v->thumbs && v->played > 15 && strstr(vdec_url(v->dec), "://")) {
+        VDecStats st;
+        vdec_stats(v->dec, &st);
+        if (st.ahead > 20 && preview_init(v)) vthumb_prefetch(v->thumbs, vdec_source(v->dec));
     }
 
     double pts;
@@ -367,18 +380,20 @@ void video_stats(const Video *v, VDecStats *out, int *stops) {
 }
 const char *video_url(const Video *v) { return vdec_url(v->dec); }
 
-bool video_preview(Video *v, double t, Texture2D *tex, double *at) {
+static bool preview_init(Video *v) {
     if (!v->thumbs) {
         v->thumbs = vthumb_new(PREVIEW_W);
         v->pbuf = malloc((size_t)PREVIEW_W * PREVIEW_MAX_H * 4);
-        v->p_at = -1;
-        if (!v->thumbs || !v->pbuf) return false;
     }
-    if (!v->pbuf) return false;
-    double before = v->p_at;
+    return v->thumbs && v->pbuf;
+}
+
+bool video_preview(Video *v, double t, Texture2D *tex, double *at) {
+    if (!preview_init(v)) return false;
+    unsigned before = v->p_pic;
     int w = 0, h = 0;
-    if (!vthumb_get(v->thumbs, vdec_url(v->dec), t, &v->p_at, v->pbuf, PREVIEW_W * PREVIEW_MAX_H * 4, &w, &h)) return false;
-    if (v->p_at != before) {   // a new picture: into the texture (made anew when its size changes)
+    if (!vthumb_get(v->thumbs, vdec_source(v->dec), t, &v->p_pic, &v->p_at, v->pbuf, PREVIEW_W * PREVIEW_MAX_H * 4, &w, &h)) return false;
+    if (v->p_pic != before) {   // a new picture: into the texture (made anew when its size changes)
         if (v->ptex.id && (v->ptex.width != w || v->ptex.height != h)) {
             UnloadTexture(v->ptex);
             v->ptex = (Texture2D){ 0 };

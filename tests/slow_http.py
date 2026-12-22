@@ -10,6 +10,7 @@ with faults, to test how the player streams.
             dead TCP connection); a new connection (a seek, a reconnect) is served normally
 --hang-for  how long the hung connection stays open before it is closed (default: an hour)
 --close-at  once, after this many bytes in all, the server closes the connection early
+--latency   seconds each request waits before its answer (a distant server: connection, TLS, first byte)
 --refuse-at after this many bytes in all, the connection closes and every new request gets 403
             Forbidden (an expired link)
 
@@ -30,6 +31,7 @@ ap.add_argument("--hang-at", type=int, default=-1)
 ap.add_argument("--hang-for", type=float, default=3600)
 ap.add_argument("--close-at", type=int, default=-1)
 ap.add_argument("--refuse-at", type=int, default=-1)
+ap.add_argument("--latency", type=float, default=0)
 ap.add_argument("--port", type=int, default=0)
 args = ap.parse_args()
 
@@ -38,6 +40,7 @@ START = time.monotonic()
 lock = threading.Lock()
 sent_total = 0
 hung = closed = refused = False
+requests = 0
 
 
 def rate_now():
@@ -64,6 +67,11 @@ class Handler(BaseHTTPRequestHandler):
         return start, min(end, SIZE - 1), True
 
     def head(self):
+        global requests
+        with lock:
+            requests += 1
+        if args.latency > 0:
+            time.sleep(args.latency)
         if refused:
             self.send_response(403)
             self.send_header("Content-Length", "0")
