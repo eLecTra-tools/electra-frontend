@@ -11,6 +11,7 @@
 #include "links.h"
 #include "platform.h"
 #include "script.h"
+#include "setup.h"
 #include "ui.h"
 
 #include "raylib.h"
@@ -97,10 +98,14 @@ static void courses_json(SB *sb) {
     sb_printf(sb, ",\"materials\":%d,\"downloads\":%d}", CO.nmaterials, courses_downloads_active());
 }
 
+static const char *tab_kind(const Tab *t) {
+    return t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : t->kind == TAB_COURSE ? "course" : "loading";
+}
+
 static void tab_json(SB *sb, int i) {
     Tab *t = &A.tabs[i];
     sb_printf(sb, "{\"index\":%d,\"kind\":", i + 1);
-    sb_json_str(sb, t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
+    sb_json_str(sb, tab_kind(t));
     sb_puts(sb, ",\"title\":");
     sb_json_str(sb, app_tab_title(t));
     sb_puts(sb, ",\"path\":");
@@ -117,6 +122,8 @@ static void tab_json(SB *sb, int i) {
     } else if (t->kind == TAB_LOADING) {
         sb_puts(sb, ",\"error\":");
         sb_json_str(sb, t->pending->error);
+    } else if (t->kind == TAB_COURSE) {
+        sb_printf(sb, ",\"course\":%d", t->course->id);
     } else {
         Video *v = t->video;
         sb_puts(sb, ",\"time\":");
@@ -163,9 +170,15 @@ static void job_json(SB *sb) {
     sb_printf(sb, "],\"log_lines\":%d}", runner_line_count(r));
 }
 
+static const char *awake_name(void) {
+    int l = plat_awake_level();
+    return l == AWAKE_DISPLAY ? "display" : l == AWAKE_SYSTEM ? "system" : "none";
+}
+
 static void state_json(SB *sb) {
     sb_puts(sb, "{\"view\":");
     sb_json_str(sb, view_name());
+    sb_printf(sb, ",\"awake\":\"%s\"", awake_name());
     Vector2 pos = GetWindowPosition();
     sb_printf(sb, ",\"sidebar\":%s,\"window\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":", A.sidebar_open ? "true" : "false",
               (int)pos.x, (int)pos.y, GetScreenWidth(), GetScreenHeight());
@@ -234,6 +247,26 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
     if (!strcmp(key, "history")) return OUT("%d", A.nhist);
+    if (!strcmp(key, "setup")) {   // the bundled electra's download
+        static const char *st[] = { "none", "checking", "needed", "running", "failed", "ready" };
+        return OUT("%s", st[setup_state()]);
+    }
+    if (!strncmp(key, "widget.", 7)) {   // the value of the last frame's widget with this label, "" if none
+        for (int i = 0; i < ui_widget_count(); i++)
+            if (!strcmp(ui_widget(i)->label, key + 7)) return OUT("%s", ui_widget(i)->value);
+        return OUT("%s", "");
+    }
+    if (!strcmp(key, "find.open")) return OUT("%s", A.find_open ? "true" : "false");
+    if (!strncmp(key, "find.", 5)) {   // the search of the active PDF: count, current (1-based), done
+        Tab *ft = app_active_tab();
+        int cur = 0, count = 0;
+        bool done = true;
+        if (ft && ft->kind == TAB_PDF) pdf_find_status(ft->pdf, &cur, &count, &done);
+        if (!strcmp(key, "find.count")) return OUT("%d", count);
+        if (!strcmp(key, "find.current")) return OUT("%d", cur);
+        if (!strcmp(key, "find.done")) return OUT("%s", done ? "true" : "false");
+    }
+    if (!strcmp(key, "awake")) return OUT("%s", awake_name());   // what keeps the computer from idle sleep
     if (!strcmp(key, "window.w")) return OUT("%d", GetScreenWidth());
     if (!strcmp(key, "window.h")) return OUT("%d", GetScreenHeight());
     if (!strcmp(key, "library.path")) return OUT("%s", A.library);
@@ -276,7 +309,7 @@ static bool state_value(const char *key, char *out, int len) {
         const char *k = key + 7;
         if (!strcmp(k, "index")) return OUT("%d", t ? A.active + 1 : 0);
         if (!t) return OUT("%s", "");
-        if (!strcmp(k, "kind")) return OUT("%s", t->kind == TAB_PDF ? "pdf" : t->kind == TAB_VIDEO ? "video" : "loading");
+        if (!strcmp(k, "kind")) return OUT("%s", tab_kind(t));
         if (!strcmp(k, "error")) return OUT("%s", t->kind == TAB_LOADING ? t->pending->error : "");
         if (!strcmp(k, "title")) return OUT("%s", app_tab_title(t));
         if (!strcmp(k, "path")) return OUT("%s", app_tab_path(t));
@@ -303,6 +336,24 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
             if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
             if (!strcmp(k, "buffering")) return OUT("%s", video_buffering(t->video) ? "true" : "false");
+            {   // the network: seconds read ahead, waits for data, stalled connections, resumes
+                VDecStats st;
+                int stops;
+                video_stats(t->video, &st, &stops);
+                if (!strcmp(k, "buffered")) return OUT("%.1f", st.ahead);
+                if (!strcmp(k, "stops")) return OUT("%d", stops);
+                if (!strcmp(k, "stalls")) return OUT("%d", st.stalls);
+                if (!strcmp(k, "reopens")) return OUT("%d", st.reopens);
+            }
+            if (!strcmp(k, "region_pick")) return OUT("%s", t->zoom_pick ? "true" : "false");
+            if (!strcmp(k, "region_enhance")) return OUT("%s", A.zoom_enhance ? "true" : "false");
+            if (!strcmp(k, "region_split")) return OUT("%.3f", A.zoom_split);   // the video's share of the width
+            if (!strcmp(k, "region")) {   // the zoomed region shown, as 0..1 of the frame: "x y w h"
+                if (!t->zoom_on) return OUT("%s", "");
+                char z[96];
+                snprintf(z, sizeof(z), "%.3f %.3f %.3f %.3f", t->zoom.x, t->zoom.y, t->zoom.width, t->zoom.height);
+                return OUT("%s", z);
+            }
         }
         return OUT("%s", "");
     }
@@ -616,10 +667,12 @@ static int c_refresh(SB *out) {
 }
 
 static int c_open(SB *out) {
-    if (!has_arg(1)) return fail(out, "usage: open <file.pdf|video> [page|time]");
+    if (!has_arg(1)) return fail(out, "usage: open <file.pdf|video|http(s) video URL> [page|time]");
     char p[PATH_LEN];
-    abs_path(arg(1), p, sizeof(p));
-    if (!FileExists(p)) return fail(out, "file not found");
+    bool url = !strncmp(arg(1), "http://", 7) || !strncmp(arg(1), "https://", 8);   // a stream (tests: slow_http.py)
+    if (url) snprintf(p, sizeof(p), "%s", arg(1));
+    else abs_path(arg(1), p, sizeof(p));
+    if (!url && !FileExists(p)) return fail(out, "file not found");
     int page = -1;
     double seconds = -1;
     if (has_arg(2)) {
@@ -639,8 +692,7 @@ static int c_tab(SB *out) {
         for (int i = 0; i < A.ntabs; i++) if (strcasestr(app_tab_title(&A.tabs[i]), arg(1))) { idx = i; break; }
     }
     if (idx < 0 || idx >= A.ntabs) return fail(out, "no such tab");
-    A.active = idx;
-    A.view = VIEW_LIBRARY;
+    app_set_active(idx);   // as a click on the tab: the place left goes on the history
     sb_puts(out, ",\"tab\":");
     tab_json(out, idx);
     return C_OK;
@@ -673,6 +725,43 @@ static PdfDoc *active_pdf(void) {
 static Video *active_video(void) {
     Tab *t = app_active_tab();
     return t && t->kind == TAB_VIDEO ? t->video : NULL;
+}
+
+// find <text>: the find bar searches the active PDF for it; the reply comes once every page is searched
+static int c_find(SB *out) {
+    PdfDoc *d = active_pdf();
+    if (!d) return fail(out, "the active tab is not a PDF");
+    if (P.phase == 0) {
+        if (!has_arg(1)) return fail(out, "usage: find <text>");
+        snprintf(A.find_q, sizeof(A.find_q), "%s", arg(1));
+        A.find_open = true;
+        P.phase = 1;
+        P.frames = 600;
+    }
+    int cur, count;
+    bool done;
+    pdf_find_status(d, &cur, &count, &done);
+    if (!done && P.frames-- > 0) return C_WAIT;
+    if (P.frames-- > 590) return C_WAIT;   // a few frames more: the scroll to the match settles
+    sb_printf(out, ",\"count\":%d,\"current\":%d,\"page\":%d", count, cur, pdf_current_page(d) + 1);
+    return C_OK;
+}
+
+// find-next [-1]: the next (or previous) match
+static int c_find_next(SB *out) {
+    PdfDoc *d = active_pdf();
+    if (!d) return fail(out, "the active tab is not a PDF");
+    if (P.phase == 0) {
+        pdf_find_step(d, has_arg(1) && atoi(arg(1)) < 0 ? -1 : 1);
+        P.phase = 1;
+        P.frames = 20;   // the scroll eases
+    }
+    if (P.frames-- > 0) return C_WAIT;
+    int cur, count;
+    bool done;
+    pdf_find_status(d, &cur, &count, &done);
+    sb_printf(out, ",\"current\":%d,\"page\":%d", cur, pdf_current_page(d) + 1);
+    return C_OK;
 }
 
 static int c_page(SB *out) {
@@ -1032,6 +1121,8 @@ static const struct {
     { "close", c_close, "close [index]" },
     { "back", c_back, "back" },
     { "page", c_page, "page <n>" },
+    { "find", c_find, "find <text>   (the find bar of the active PDF; replies when it has searched every page)" },
+    { "find-next", c_find_next, "find-next [-1]   (the next match, or the previous one)" },
     { "zoom", c_zoom, "zoom <factor|percent|fit|in|out>" },
     { "links", c_links, "links                      links visible in the active PDF" },
     { "link", c_link, "link <index|text>          click a visible link" },

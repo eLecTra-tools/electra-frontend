@@ -7,6 +7,7 @@
 #include <string.h>
 
 #ifdef __APPLE__
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <time.h>
@@ -158,6 +159,65 @@ double plat_double_click_interval(void) {
     double t = fn((id)objc_getClass("NSEvent"), sel_registerName("doubleClickInterval"));
     return t > 0.1 && t < 5 ? t : 0.5;
 }
+
+// A power assertion, as `pmset -g assertions` lists it under the app's name
+static IOPMAssertionID awake_id;
+static int awake_level;
+
+void plat_keep_awake(int level) {
+    if (level == awake_level) return;
+    if (awake_level != AWAKE_NONE) IOPMAssertionRelease(awake_id);
+    awake_level = AWAKE_NONE;
+    if (level == AWAKE_NONE) return;
+    CFStringRef type = level == AWAKE_DISPLAY ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep;
+    CFStringRef why = level == AWAKE_DISPLAY ? CFSTR("eLecTra is playing a lecture recording")
+                                             : CFSTR("eLecTra is transcribing or downloading");
+    if (IOPMAssertionCreateWithName(type, kIOPMAssertionLevelOn, why, &awake_id) == kIOReturnSuccess) awake_level = level;
+}
+
+int plat_awake_level(void) { return awake_level; }
+
+// GLFW's application delegate gets an application:openURLs: method: AppKit hands it the files of
+// "open" Apple events (Finder, the Dock, `open -a`). Paths wait in a small queue for the main loop.
+#define MAX_OPENED 16
+static char opened[MAX_OPENED][2048];
+static int nopened;
+
+static void open_urls(id self, SEL cmd, id app, id urls) {
+    (void)self; (void)cmd; (void)app;
+    unsigned long n = MSG(unsigned long, urls, "count");
+    for (unsigned long i = 0; i < n && nopened < MAX_OPENED; i++) {
+        id url = ((id (*)(id, SEL, unsigned long))objc_msgSend)(urls, sel_registerName("objectAtIndex:"), i);
+        if (!MSG(BOOL, url, "isFileURL")) continue;
+        const char *p = MSG(const char *, MSG(id, url, "path"), "UTF8String");
+        if (p && p[0]) snprintf(opened[nopened++], sizeof(opened[0]), "%s", p);
+    }
+}
+
+void plat_accept_opened_files(void) {
+    Class c = objc_getClass("GLFWApplicationDelegate");
+    if (c) class_addMethod(c, sel_registerName("application:openURLs:"), (IMP)open_urls, "v@:@@");
+}
+
+bool plat_take_opened_file(char *out, int outlen) {
+    if (!nopened) return false;
+    snprintf(out, outlen, "%s", opened[0]);
+    memmove(opened[0], opened[1], sizeof(opened[0]) * (--nopened));
+    return true;
+}
+
+bool plat_trash(const char *path, char *err, int errlen) {
+    id fm = MSG(id, (id)objc_getClass("NSFileManager"), "defaultManager");
+    id url = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), nsstring(path));
+    id error = NULL;
+    BOOL ok = ((BOOL (*)(id, SEL, id, id *, id *))objc_msgSend)(fm, sel_registerName("trashItemAtURL:resultingItemURL:error:"), url,
+                                                                  NULL, &error);
+    if (!ok) {
+        const char *why = error ? MSG(const char *, MSG(id, error, "localizedDescription"), "UTF8String") : NULL;
+        snprintf(err, errlen, "%s", why ? why : "it could not be moved to the Trash");
+    }
+    return ok;
+}
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
@@ -168,6 +228,17 @@ void plat_wait_events(double seconds, float content_w, float content_h) { WaitTi
 void plat_on_live_resize(void *native_window, void (*draw)(void)) {}
 void plat_set_app_icon(Image img) { SetWindowIcon(img); }
 double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClickTime() on Windows, the GTK setting on Linux
+// TODO: SetThreadExecutionState on Windows; org.freedesktop.ScreenSaver.Inhibit (D-Bus) on Linux
+void plat_keep_awake(int level) { (void)level; }
+int plat_awake_level(void) { return AWAKE_NONE; }
+void plat_accept_opened_files(void) {}
+bool plat_take_opened_file(char *out, int outlen) { (void)out; (void)outlen; return false; }
+// TODO: `gio trash` (or the XDG trash spec) on Linux; SHFileOperation with FOF_ALLOWUNDO on Windows
+bool plat_trash(const char *path, char *err, int errlen) {
+    (void)path;
+    snprintf(err, errlen, "moving files to the trash is not supported here yet");
+    return false;
+}
 #endif
 
 #ifdef _WIN32

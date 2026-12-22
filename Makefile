@@ -2,12 +2,17 @@
 #   make                 build ./electra-gui
 #   make run             build and launch
 #   make install         symlink electra-gui into ~/.local/bin
+#   make app             build/eLecTra.app (macOS), ad-hoc signed
+#   make release         build/dist: the self-contained app as a .dmg, for a GitHub release
+#   make install-app     ...and copy it into ~/Applications
 #
 # Tests
 #   make test            headless unit tests (links, runner, script language, video decoder)
 #   make test-asan       the same under AddressSanitizer + UndefinedBehaviorSanitizer
 #   make test-tsan       the same under ThreadSanitizer
 #   make test-all        all of the above
+#   make test-stream     streaming through network faults (hangs, slow patches, expired links), ~1 min
+#   make test-stream-tsan  the same under ThreadSanitizer
 #   make test-gui        scripted end-to-end run of the real app (needs a display)
 #   make test-gui-asan   the end-to-end run with an ASan+UBSan build of the app
 #   make test-gui-tsan   the end-to-end run with a TSan build of the app
@@ -59,6 +64,41 @@ install: $(TARGET)
 	mkdir -p $(HOME)/.local/bin
 	ln -sfn $(CURDIR)/$(TARGET) $(HOME)/.local/bin/$(TARGET)
 
+# ---------------------------------------------------------------- macOS app bundle
+# The bundle links Homebrew's raylib, MuPDF and FFmpeg where they are installed (it runs on a Mac
+# that has them), and finds electra through the user's login shell, as the bare binary does.
+# Every file is written over in place, so a rebuild needs no cleaning.
+
+APP       := build/eLecTra.app
+BUNDLE_ID ?= org.electra.gui
+VERSION   ?= $(shell git log -1 --format=%cd --date=format:%Y.%m.%d 2>/dev/null || echo 1.0)
+ICONSET   := build/eLecTra.iconset
+
+# What a GitHub release offers (packaging/release.sh): a self-contained app in a disk image
+release:
+	packaging/release.sh
+
+app: $(TARGET) packaging/Info.plist
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(ICONSET)
+	cp $(TARGET) $(APP)/Contents/MacOS/.new && mv -f $(APP)/Contents/MacOS/.new $(APP)/Contents/MacOS/$(TARGET)   # a running copy keeps its own
+	sed -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/' -e 's/@VERSION@/$(VERSION)/' \
+	    -e "s/@MIN_MACOS@/$$(otool -l $(TARGET) | awk '/minos/ { print $$2; exit }')/" packaging/Info.plist > $(APP)/Contents/Info.plist
+	plutil -lint -s $(APP)/Contents/Info.plist
+	./$(TARGET) --export-icon build/icon_1024.png
+	for s in 16 32 128 256 512; do \
+	    sips -z $$s $$s build/icon_1024.png --out $(ICONSET)/icon_$${s}x$${s}.png >/dev/null; \
+	    sips -z $$((s * 2)) $$((s * 2)) build/icon_1024.png --out $(ICONSET)/icon_$${s}x$${s}@2x.png >/dev/null; \
+	done
+	iconutil -c icns -o $(APP)/Contents/Resources/eLecTra.icns $(ICONSET)
+	codesign --force --sign - $(APP)
+	@echo "built $(APP)"
+
+# ditto copies the bundle over an older one
+install-app: app
+	mkdir -p $(HOME)/Applications
+	ditto $(APP) $(HOME)/Applications/eLecTra.app
+	@echo "installed $(HOME)/Applications/eLecTra.app"
+
 # ---------------------------------------------------------------- sanitizer builds of the app
 
 define san_app
@@ -81,12 +121,20 @@ VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings
 TEST_AHEAD  := build/test_video_ahead.mp4
+STREAM_SRC  := tests/test_stream.c src/vdec.c
+THUMB_SRC   := tests/test_thumb.c src/vthumb.c src/vdec.c
+# a 40 s lecture at about 60 kB/s, its index first (as Webex serves recordings), for test-stream
+TEST_LECTURE := build/test_lecture.mp4
 
 define unit_tests
 build/test_core$(1): $(CORE_SRC) $(wildcard src/*.h) | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(CORE_SRC) $$(LDFLAGS)
 build/test_vdec$(1): $(VDEC_SRC) src/vdec.h | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(VDEC_SRC) $$(LDFLAGS) $$(FFLIBS)
+build/test_stream$(1): $(STREAM_SRC) src/vdec.h | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(STREAM_SRC) $$(LDFLAGS) $$(FFLIBS)
+build/test_thumb$(1): $(THUMB_SRC) src/vdec.h src/vthumb.h src/vsource.h | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(THUMB_SRC) $$(LDFLAGS) $$(FFLIBS)
 endef
 $(eval $(call unit_tests,,))
 $(eval $(call unit_tests,_asan,$(SAN_asan)))
@@ -95,6 +143,11 @@ $(eval $(call unit_tests,_tsan,$(SAN_tsan)))
 $(TEST_VIDEO): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \
 	    -t 4 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest $@
+
+$(TEST_LECTURE): | build
+	ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+	    -t 40 -c:v libx264 -b:v 400k -maxrate 500k -bufsize 1000k -g 50 -pix_fmt yuv420p -c:a aac -b:a 64k \
+	    -movflags +faststart -shortest $@
 
 $(TEST_AHEAD): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=32000 \
@@ -111,6 +164,12 @@ test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
 test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
 	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
+
+test-stream: build/test_stream build/test_thumb $(TEST_LECTURE)
+	tests/stream_tests.sh ./build/test_stream $(TEST_LECTURE) ./build/test_thumb
+
+test-stream-tsan: build/test_stream_tsan build/test_thumb_tsan $(TEST_LECTURE)
+	$(SAN_ENV) tests/stream_tests.sh ./build/test_stream_tsan $(TEST_LECTURE) ./build/test_thumb_tsan
 
 test-all: test test-asan test-tsan
 
@@ -130,7 +189,12 @@ define gui_test
 	@echo "screenshots: build/fixtures/shot_*.png"
 endef
 
-test-gui: $(TARGET) $(FIXTURES)
+# The first use of a release: its one-time download (tests/fake_bundled.sh stands in for it)
+test-setup: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_BUNDLED=$(CURDIR)/tests/fake_bundled.sh \
+	    $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/setup.ectl
+
+test-gui: $(TARGET) $(FIXTURES) test-setup
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -142,6 +206,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install test test-asan test-tsan test-all test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

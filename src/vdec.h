@@ -1,8 +1,13 @@
 // vdec.h - Threaded FFmpeg decoder: RGBA video frames + interleaved stereo float audio
 //
-// A background thread demuxes and decodes into a small frame queue and an audio
-// ring buffer. The consumer pulls frames by presentation time and audio samples
+// A reader thread demuxes into packet queues (for a stream, up to a minute and a half ahead, so a
+// slow patch of network goes unnoticed), and a decoder thread decodes from them into a small frame
+// queue and an audio ring buffer. The consumer pulls frames by presentation time and audio samples
 // from any thread (typically the audio callback). No raylib dependency.
+//
+// A stream whose connection stops sending (no bytes for a few seconds) is resumed where it was,
+// then reopened; only when that fails too, or the server refuses the link (expired), does it count
+// as failed. ELECTRA_DEBUG_VIDEO=1 traces the reader on stderr.
 #ifndef ELECTRA_VDEC_H
 #define ELECTRA_VDEC_H
 
@@ -11,7 +16,7 @@
 
 typedef struct VDec VDec;
 
-// path may be a file or a URL (http/https streams: reconnects, and reads give up after 20 s)
+// path may be a file or a URL (http/https streams)
 VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen);
 // The same; setting *cancel from another thread makes an open in progress fail at once
 VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool *cancel, char *err, int errlen);
@@ -43,5 +48,26 @@ void vdec_seek(VDec *d, double t);
 bool vdec_finished(VDec *d);   // decoder reached the end and every buffer is drained
 bool vdec_starved(VDec *d);    // a stream with nothing decoded: waiting for the network (or a new link)
 bool vdec_failed(VDec *d);     // the input broke before its end (network error, expired link)
+
+// Whether a player should hold its clock to wait for the network, given whether it was waiting:
+// it starts waiting when a stream runs dry (no audio left, or no frame for a silent video) and
+// plays again once a few seconds are buffered (or nothing more is coming), so that it pauses once
+// rather than stuttering on whatever trickles in. Always false for files.
+bool vdec_wait_for_data(VDec *d, double clock, bool waiting);
+// 0..1 of the data a waiting player waits for
+double vdec_wait_progress(VDec *d, double clock);
+// Media time up to which data is read (INFINITY once the whole input is in)
+double vdec_buffered_until(VDec *d);
+const char *vdec_url(const VDec *d);
+struct VSource;
+struct VSource *vdec_source(const VDec *d);   // for seek bar previews (vsource.h): retain it to keep it
+
+typedef struct {
+    double ahead;            // seconds read ahead of the playing position
+    double kbps;             // kilobytes a second read lately (streams)
+    int stalls;              // times the connection stopped sending
+    int reopens;             // times the stream was resumed or reopened after a stall or error
+} VDecStats;
+void vdec_stats(VDec *d, VDecStats *out);
 
 #endif

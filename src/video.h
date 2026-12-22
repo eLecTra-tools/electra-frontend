@@ -23,6 +23,12 @@ void video_close(Video *v);
 
 void video_update(Video *v);   // every frame, for every open video
 void video_draw(Video *v, Rectangle area);   // letterboxed frame
+Rectangle video_picture_rect(const Video *v, Rectangle area);   // where video_draw puts the frame
+// The part `region` of the frame (0..1 of its width and height), letterboxed in area and enlarged
+// with bicubic filtering when the GPU can (video_region_sharp). Returns where it went.
+// enhance: its levels stretched (1% of the pixels black, 1% white) and sharpened, for a faint board.
+Rectangle video_draw_region(Video *v, Rectangle region, Rectangle area, bool enhance);
+bool video_region_sharp(void);
 
 const char *video_path(const Video *v);
 const char *video_title(const Video *v);
@@ -33,6 +39,13 @@ double video_duration(const Video *v);
 bool video_playing(const Video *v);
 bool video_seeking(const Video *v);   // waiting for the first frame after a seek
 bool video_buffering(const Video *v); // a stream is waiting for the network
+double video_buffer_progress(const Video *v);   // 0..1 of what a waiting stream waits for
+double video_buffered_until(const Video *v);    // media time read so far (INFINITY: all of it)
+void video_stats(const Video *v, VDecStats *out, int *stops);   // the network, and how often it waited
+const char *video_url(const Video *v);          // what the decoder reads (a stream's current link)
+// A small picture of the video near t, for the seek bar: true once one is ready (asked for in the
+// background, kept a while); *tex belongs to the video, *at is the time of the frame it shows
+bool video_preview(Video *v, double t, Texture2D *tex, double *at);
 bool video_failed(const Video *v);    // a stream broke (network error or expired link)
 bool video_has_audio(const Video *v);
 

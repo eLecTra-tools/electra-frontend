@@ -9,6 +9,7 @@
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -157,7 +158,11 @@ bool runner_start(Runner *r, const char *electra, const char *const *args, int n
         set_label(v, "Waiting");
     }
 
+    // the user's login shell, so electra finds what their profile puts on PATH (an app started from
+    // Finder may have no SHELL)
     const char *shell = getenv("SHELL");
+    struct passwd *pw = (!shell || !shell[0]) ? getpwuid(getuid()) : NULL;
+    if (pw && pw->pw_shell && pw->pw_shell[0]) shell = pw->pw_shell;
     if (!shell || !shell[0]) shell = "/bin/bash";
     const char **argv = calloc((size_t)nargs + 5, sizeof(char *));
     int k = 0;

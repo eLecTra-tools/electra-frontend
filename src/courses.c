@@ -1440,6 +1440,57 @@ void courses_note_made(const char *video, const char *pdf) {
     fclose(f);
 }
 
+/* ================================================================ deleting a downloaded recording */
+
+// removed.tsv: "<deleted recording file>\t<its Webex playback page>", so that the notes' links to the
+// file open the recording on Webex instead. The user's, like notes.tsv: kept on sign-out.
+bool courses_stream_for_file(const char *file, char *out, int outlen) {
+    char path[2100];
+    cache_path(path, sizeof(path), "removed.tsv");
+    char *text = read_file(path), *save = NULL;
+    bool found = false;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[2];
+        if (split(line, f, 2) == 2 && !strcmp(f[0], file) && f[1][0]) {
+            snprintf(out, outlen, "%s", f[1]);   // the last line wins
+            found = true;
+        }
+    }
+    free(text);
+    return found;
+}
+
+bool courses_delete_recording(const Recording *r, char *err, int errlen) {
+    char video[2048];
+    courses_recording_path(r, video, sizeof(video));
+    if (!file_exists(video)) {
+        snprintf(err, errlen, "it is not in the course folder");
+        return false;
+    }
+    int st = courses_recording_state(r, NULL);
+    if (st == REC_QUEUED || st == REC_DOWNLOADING || st == REC_PREPARING) {
+        snprintf(err, errlen, "it is being downloaded");
+        return false;
+    }
+    // test runs delete for good: their fixtures must not pile up in the user's Trash
+    if (fake_dir ? remove(video) != 0 : !plat_trash(video, err, errlen)) {
+        if (fake_dir) snprintf(err, errlen, "it could not be removed");
+        return false;
+    }
+    const char *stream = courses_stream_of(r);
+    if (stream && !strchr(video, '\t') && !strchr(video, '\n')) {
+        char path[2100];
+        ensure_cache_dir();
+        cache_path(path, sizeof(path), "removed.tsv");
+        FILE *f = fopen(path, "a");
+        if (f) {
+            fprintf(f, "%s\t%s\n", video, stream);
+            fclose(f);
+        }
+    }
+    return true;
+}
+
 void courses_recording_base(const Recording *r, char *out, int outlen) {
     char video[2048];
     courses_recording_path(r, video, sizeof(video));
@@ -1758,6 +1809,13 @@ void courses_sign_out(void) {
 void courses_open(int i) {
     if (i < 0 || i >= CO.ncourses) return;
     if (CO.open != i) {
+        // another course's page being read would land in this one's place (tabs switch directly)
+        if (op.kind == OP_COURSE) {
+            task_cancel();
+            op.kind = OP_NONE;
+        }
+        if (pending.kind == OP_COURSE) pending.kind = OP_NONE;
+        CO.course_loading = CO.materials_loading = false;
         CO.open = i;
         CO.course_error[0] = '\0';
         load_course(CO.courses[i].id);

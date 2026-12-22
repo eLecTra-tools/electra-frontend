@@ -20,7 +20,10 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Prompt window move/resize, redraw while resizing | ✅ | ⚠️ | ❌ |
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
+| App bundle / desktop integration | ✅ `.app` | ❌ | ❌ |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
+| No idle sleep while playing / working | ✅ | ❌ | ❌ |
+| Move to Trash (deleting a downloaded recording) | ✅ | ❌ | ❌ |
 | Courses (embedded browser for the Polimi sign-in) | ✅ WebKit | ❌ | ❌ |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
@@ -99,7 +102,7 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 
 ### App icon — `src/ui.c` (`ui_app_icon`), `src/platform.c` (`plat_set_app_icon`)
 - The icon is drawn at startup (the sidebar logo). macOS: `-[NSApplication setApplicationIconImage:]`
-  (Dock and app switcher; only while running, there is no `.app` bundle or `.icns` yet).
+  (Dock and app switcher, while running); the `.app` bundle's `.icns` is made from it by `make app`.
   Elsewhere: raylib's `SetWindowIcon`, untested; Wayland ignores window icons and needs a `.desktop`
   file. `electra-gui --export-icon icon.png` writes the 1024 px source for packaging.
 
@@ -107,6 +110,35 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Double-clicking a side of the video seeks ±10 s. macOS reads `+[NSEvent doubleClickInterval]`
   (System Settings › Accessibility › Pointer Control); elsewhere it is a fixed 0.4 s. Windows has
   `GetDoubleClickTime()` (milliseconds); GTK desktops have `gtk-double-click-time`.
+
+### Keeping the computer awake — `src/platform.c` (`plat_keep_awake`), `src/main.c`
+- Each frame `app_frame` asks for a level: the display stays on while any video plays, the system
+  stays awake (display may sleep) while a transcription or a download runs. macOS: an IOKit power
+  assertion (`IOPMAssertionCreateWithName`, `PreventUserIdleDisplaySleep` / `PreventUserIdleSystemSleep`),
+  visible in `pmset -g assertions`; only a change of level reaches the OS.
+- Elsewhere: a no-op. Windows needs `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED /
+  ES_SYSTEM_REQUIRED)`; Linux `org.freedesktop.ScreenSaver.Inhibit` over D-Bus (or
+  `systemd-inhibit`, or the XDG portal's `Inhibit` in a sandbox).
+
+### Moving files to the Trash — `src/platform.c` (`plat_trash`)
+- Deleting a downloaded course recording moves it to the Trash, so it can be put back. macOS:
+  `-[NSFileManager trashItemAtURL:resultingItemURL:error:]` through the Objective-C runtime.
+- Elsewhere: not supported (the app says so and keeps the file). Linux needs `gio trash` or the
+  freedesktop.org Trash spec; Windows `SHFileOperationW` with `FOF_ALLOWUNDO` (or `IFileOperation`).
+
+### App bundle — `Makefile` (`app`, `install-app`), `packaging/Info.plist`, `src/platform.c`
+- macOS only: `build/eLecTra.app` with the binary, `Info.plist` (document types for PDFs, movies and
+  folders, `NSHighResolutionCapable`), an `.icns` from `--export-icon` (`sips`, `iconutil`), ad-hoc
+  signed. Its Homebrew dylibs stay where they are; `packaging/release.sh` makes the self-contained one
+  (libraries into `Contents/Frameworks` with `otool` / `install_name_tool`, tools into
+  `Contents/Helpers`, the backend and Python into `Contents/Resources`) as a DMG, for Apple silicon and
+  the macOS version it is built on or later. `setup.c` finds that backend with `_NSGetExecutablePath`;
+  elsewhere there is no bundled electra (AppImage or an installer would need the same).
+- Files from Finder and the Dock arrive as "open" Apple events: `plat_accept_opened_files` adds
+  `application:openURLs:` to GLFW's `GLFWApplicationDelegate` class before the window is created.
+  Linux needs a `.desktop` file (`Exec=electra-gui %F`, `MimeType=`); Windows file associations.
+- The job runner falls back to the login shell from `getpwuid` when `SHELL` is unset (apps started
+  from Finder have no shell environment of their own).
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through
@@ -144,9 +176,13 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - `inp_mod()` accepts Cmd (Super) or Ctrl, so shortcuts work everywhere. But tooltips are written for
   macOS ("Cmd+\", "Cmd+["), and Super is reserved by most Linux desktops: show "Ctrl" off macOS.
 
-### Video playback — `src/vdec.c`, `src/video.c`
+### Video playback — `src/vdec.c`, `src/video.c`, `src/vthumb.c`
 - FFmpeg (including libavfilter's `atempo` for playback speed) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
   (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
+- Seek bar previews (`vthumb.c`): FFmpeg and pthreads only, portable.
+- The zoomed region (experimental) uses a GLSL 330 fragment shader (bicubic, `video_draw_region`):
+  fine wherever raylib runs on OpenGL 3.3; on OpenGL ES (`#version 100`) it fails to compile and the
+  region falls back to bilinear filtering, and Enhance (done in the same shader) is unavailable.
 
 ### Tests — `tests/`, `Makefile`
 - `tests/fake_electra.sh` and `tests/make_fixtures.sh` are bash; fixtures need `ffmpeg` and `pdflatex`
@@ -159,7 +195,8 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - The Courses view reads WeBeep, RecMan and Webex as the signed-in user, through a hidden browser
   that runs a script in each page and returns a string. On macOS it is a `WKWebView` with the
   default persistent `WKWebsiteDataStore` (cookies survive restarts; "Sign out" clears it), shown
-  in its own `NSWindow` only when it stops on a sign-in page (address contains `login`, `idp`,
+  in its own `NSWindow` (about 1100×860, wide enough for the pages' QR code; its frame is remembered
+  with `setFrameAutosaveName`) only when it stops on a sign-in page (address contains `login`, `idp`,
   `saml`, `idbroker`, ...). Its user agent ends in `Version/18.0 Safari/605.1.15`.
 - Linux and Windows: `web_none.c` reports it unsupported and the view says so. A port needs an
   embedded browser with persistent cookies and "run async JS in the page": WebKitGTK
@@ -177,4 +214,7 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   `$TMPDIR/eLecTra-<uid>` (`courses_temp_dir`, `getuid`) and are removed at quit with `nftw`;
   Windows needs `GetTempPath`, no uid, and a recursive delete without `nftw`.
 - Streams are plain HTTPS MP4 opened by FFmpeg (`vdec_open_cancellable`: reconnect options, a
-  20 s read timeout, an interrupt callback for closing), so they work wherever FFmpeg has TLS.
+  15 s read timeout, an interrupt callback for closing and for the reader's stall watch), so they
+  work wherever FFmpeg has TLS. The decoder's reader and decoder threads and its timed waits use
+  pthreads (`pthread_cond_timedwait` with `CLOCK_REALTIME`). `tests/stream_tests.sh` needs bash,
+  python3 and ffprobe.

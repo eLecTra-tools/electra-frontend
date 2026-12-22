@@ -1,0 +1,52 @@
+# Builds the app when a version tag is pushed (git tag v1.0.0 && git push origin v1.0.0), tries it on
+# a Mac that has nothing installed, and publishes the release.
+#
+# The backend is taken from <this repository's owner>/electra-backend, at the same tag if it has one:
+# set the repository variable BACKEND_REPO to use another.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BACKEND_REPO: ${{ vars.BACKEND_REPO || format('{0}/electra-backend', github.repository_owner) }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Get the backend
+        run: |
+          git clone -q "https://github.com/$BACKEND_REPO" backend
+          git -C backend checkout -q "$GITHUB_REF_NAME" 2>/dev/null || echo "the backend has no $GITHUB_REF_NAME: using its main branch"
+      - run: brew install raylib mupdf ffmpeg ghostscript cmake
+      - run: make test
+      - run: BACKEND=backend packaging/release.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: build/dist }
+
+  # A fresh Mac: without Homebrew's libraries, the app must bring all it needs
+  try:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - run: packaging/try_release.sh dist
+
+  publish:
+    needs: try
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env: { GH_TOKEN: '${{ github.token }}' }

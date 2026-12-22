@@ -33,7 +33,7 @@ enum {
     ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
     ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO,
     ICON_REWIND, ICON_FORWARD,  // open circular arrows ("10" goes inside, drawn as text)
-    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR
+    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR, ICON_TRASH, ICON_SEARCH, ICON_UP, ICON_DOWN
 };
 
 // Every interactive widget drawn in a frame is recorded so scripts can find and click it
@@ -58,6 +58,7 @@ void ui_set_cursor(int cursor);
 void ui_tooltip(const char *text);
 bool ui_text_focused(void);
 void ui_clear_focus(void);
+void ui_focus_field(char *buf, const char *label);   // gives the text field editing buf the keyboard
 const char *ui_focused_label(void);
 const char *ui_tooltip_text(void);   // tooltip shown in the last frame, or ""
 

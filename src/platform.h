@@ -51,4 +51,21 @@ void plat_set_app_icon(Image img);
 // Longest gap between the clicks of a double click, in seconds (the user's system setting on macOS)
 double plat_double_click_interval(void);
 
+// Keeps the computer from sleeping when idle: AWAKE_DISPLAY while a video plays (the screen stays
+// on), AWAKE_SYSTEM during long work (a transcription, downloads: the screen may turn off), AWAKE_NONE
+// otherwise. Cheap to call every frame: only a change of level reaches the OS. Closing the lid still
+// sleeps the computer.
+enum { AWAKE_NONE, AWAKE_SYSTEM, AWAKE_DISPLAY };
+void plat_keep_awake(int level);
+int plat_awake_level(void);   // what is held now (AWAKE_NONE where unsupported)
+
+// Moves a file to the Trash (it can be put back from there). On failure err says why.
+bool plat_trash(const char *path, char *err, int errlen);
+
+// Files the system asks the app to open (Finder's Open With, a file dropped on the Dock icon). Call
+// plat_accept_opened_files before the window is created, so files given at launch are caught too,
+// then take them one at a time every frame. No-op where unsupported.
+void plat_accept_opened_files(void);
+bool plat_take_opened_file(char *out, int outlen);
+
 #endif

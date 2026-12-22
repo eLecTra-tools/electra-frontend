@@ -1,0 +1,16 @@
+eLecTra.app includes these programs and libraries, each under its own license:
+
+  MuPDF              AGPL-3.0            https://mupdf.com
+  Ghostscript        AGPL-3.0            https://ghostscript.com
+  FFmpeg             GPL-2.0 or later    https://ffmpeg.org (built with x264 and x265, as Homebrew builds it)
+  whisper.cpp        MIT                 https://github.com/ggml-org/whisper.cpp
+  raylib             zlib                https://www.raylib.com
+  Python             PSF-2.0             https://www.python.org (python-build-standalone)
+
+and the libraries these use (Contents/Frameworks), as packaged by Homebrew: their licenses and
+sources are listed at https://formulae.brew.sh.
+
+Downloaded on request into ~/Library/eLecTra:
+
+  TinyTeX            GPL-2.0, and each TeX package's own license    https://yihui.org/tinytex
+  Whisper base.en    MIT (OpenAI)                                   https://github.com/openai/whisper

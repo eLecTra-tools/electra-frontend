@@ -15,7 +15,7 @@
 #define SIDEBAR_W 248.0f
 
 enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES, VIEW_SETTINGS };
-enum { TAB_PDF, TAB_VIDEO, TAB_LOADING };
+enum { TAB_PDF, TAB_VIDEO, TAB_LOADING, TAB_COURSE };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
 typedef struct { char path[PATH_LEN]; float scroll; double time; } HistEntry;
@@ -28,7 +28,23 @@ typedef struct {
     char error[512];
     bool failed;
 } Pending;
-typedef struct { int kind; PdfDoc *pdf; Video *video; Pending *pending; } Tab;
+// A course's page (its recordings and materials) in a tab of its own
+typedef struct {
+    int id;                  // the WeBeep course id
+    char path[32];           // "course:<id>": what tabs and the history know it by
+    char name[256];
+} CourseTab;
+typedef struct {
+    int kind;
+    PdfDoc *pdf;
+    Video *video;
+    Pending *pending;
+    CourseTab *course;
+    // (experimental) a video's zoomed region, shown beside it: 0..1 of the frame's width and height
+    Rectangle zoom;
+    bool zoom_on;            // shown
+    bool zoom_pick;          // the user is dragging a new one over the picture
+} Tab;
 
 typedef struct {
     int view;
@@ -46,6 +62,7 @@ typedef struct {
     int ntabs, active;
     HistEntry hist[MAX_HIST];
     int nhist;
+    bool back_opening;       // Back is reopening a closed recording: its loading tab is not a new place
 
     char course[256], slides[PATH_LEN], output[PATH_LEN], electra[1024];
     char videos[RUN_MAX_VIDEOS][PATH_LEN];
@@ -64,6 +81,12 @@ typedef struct {
     bool scrubbing;
     bool speed_menu;         // playback speed menu open
     double video_speed;      // last chosen playback speed; videos open at it
+    Rectangle last_zoom;     // (experimental) the region last zoomed, offered for the next video
+    bool zoom_enhance;       // (experimental) the zoomed region with stretched contrast and sharpened
+    bool find_open;          // the find bar of the document toolbar (Cmd+F)
+    bool find_focus;         // give its field the keyboard on the next frame
+    char find_q[256];        // what it searches the active PDF for
+    float zoom_split;        // (experimental) the share of the width the video takes beside a zoomed region
     double scrub_time;
 
     char toast[512];
@@ -91,15 +114,19 @@ void app_save_settings(void);
 void app_set_video_speed(Video *v, double speed);   // also the speed new videos open at
 bool app_open(const char *path, int page, double seconds, bool remember);   // PDF or video
 void app_close_tab(int i);
+void app_set_active(int i);   // the tab in front (the place left goes on the history)
 void app_go_back(void);
 void app_follow_link(const char *uri, const char *doc_path);
 void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen);
 void app_add_video(const char *path);
 bool app_start_job(void);
 void app_set_sidebar(bool open);
+void app_close_find(void);
+void app_open_course(int i);   // course i of the list (CO.courses) in its tab, opened or brought to the front   // the find bar of the document toolbar
 
 // courses_view.c
-void draw_courses_view(Rectangle r);
+void draw_courses_view(Rectangle r);   // the course list
+void draw_course_tab(Rectangle r, const CourseTab *c);   // a course's page in its tab
 void draw_settings_view(Rectangle r);
 void app_config_path(char *out, int outlen);   // the settings file shared with electra
 void app_config_changed(void);                 // after CFG was saved

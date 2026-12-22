@@ -59,4 +59,11 @@ char *pdf_selection_text(PdfDoc *d);   // malloc'd, NULL when nothing is selecte
 void pdf_select_all(PdfDoc *d);
 void pdf_clear_selection(PdfDoc *d);
 
+// Search: the matches of `query` (any case), found a few pages a frame while the document is drawn
+// and highlighted; the first one from the page shown becomes current and is scrolled to. "" clears.
+void pdf_find(PdfDoc *d, const char *query);
+void pdf_find_step(PdfDoc *d, int dir);   // the next (1) or previous (-1) match, wrapping around
+// current: 1-based, 0 none; count: found so far; done: every page searched
+void pdf_find_status(const PdfDoc *d, int *current, int *count, bool *done);
+
 #endif

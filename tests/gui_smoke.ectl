@@ -71,6 +71,34 @@ back
 idle
 expect active.page == 1
 
+# finding in the document (any case): the bar opens with its field focused, the first match from
+# the page shown is current; Enter goes to the next one (on page 2), Shift+Enter back, Esc closes
+key f cmd
+expect find.open == true
+expect focus == "Find in document"
+find introduction
+expect find.count == 2
+expect find.current == 1
+expect active.page == 1
+screenshot shot_find.png
+key enter
+frames 20
+expect find.current == 2
+expect active.page == 2
+key enter shift
+frames 20
+expect find.current == 1
+find-next
+expect find.current == 2
+find zzzz
+expect find.count == 0
+expect find.done == true
+key escape
+expect find.open == false
+expect focus == ""
+page 1
+idle
+
 # slide badge opens the deck at the right page in a new tab
 link "Open slide"
 idle
@@ -80,12 +108,23 @@ expect active.page == 2
 back
 idle
 expect active.title == notes
+# Back after choosing a tab returns to the tab before; after opening from the sidebar too
+tab slides
+expect active.title == slides
+back
+expect active.title == notes
+click "item:slides"
+expect active.title == slides
+back
+expect active.title == notes
 
 # ---- built-in video player
 link "Play recording"
 idle 15
 expect active.kind == video
 expect active.playing == true
+# no idle sleep while a lecture plays; none held once it is paused
+expect awake == display
 expect active.time >= 2.9
 wait 1500
 expect active.time >= 4
@@ -94,6 +133,17 @@ pause
 seek 7
 expect active.time >= 6.9
 expect active.playing == false
+# over the seek bar (paused: the controls stay), the picture at that time shows above the pointer
+wait-for "slider:Seek" 2
+move 764 726
+wait-until "widget.seek preview" ~ "00:15, frame at 1" 5
+move 364 726
+wait-until "widget.seek preview" ~ "00:03, frame at" 5
+screenshot shot_seek_preview.png
+move 784 300
+frames 2
+expect "widget.seek preview" == ""
+expect awake == none
 key space
 expect active.playing == true
 pause
@@ -133,6 +183,7 @@ dblclick "picture right"
 expect active.time >= 14.9
 expect active.time <= 15.1
 expect active.playing == false
+
 click "picture right"
 expect active.time >= 24.9
 expect active.playing == false
@@ -150,6 +201,59 @@ screenshot shot_hold.png
 release
 expect active.speed == 1
 expect active.playing == false
+
+# (experimental) zooming a region: dragged over the picture (coordinates of this window), it
+# shows enlarged beside the video; hidden and shown again, the same region comes back
+click "icon:Zoom a region"
+expect active.region_pick == true
+drag 945 160 1300 360
+expect active.region_pick == false
+expect active.region == "0.675 0.037 0.325 0.345"
+screenshot shot_zoom.png
+# the divider between them shares the width (at x 829-857 in this window); dragged, the video takes
+# less of it, without a play/pause of the picture under it; a double click puts it back
+wait-for "item:Resize the zoomed region" 2
+expect active.region_split == 0.570
+drag 843 400 687 400
+expect active.region_split > 0.40
+expect active.region_split < 0.44
+expect active.playing == false
+screenshot shot_zoom_resized.png
+dblclick "Resize the zoomed region"
+expect active.region_split == 0.570
+expect active.region_enhance == false
+expect active.playing == false
+click "button:Enhance"
+expect active.region_enhance == true
+screenshot shot_zoom_enhance.png
+click "button:Enhance"
+expect active.region_enhance == false
+expect active.playing == false
+idle
+click "icon:Hide the zoomed region"
+expect active.region == ""
+# zooming again picks a new region; the previous one can be taken back
+click "icon:Zoom a region"
+expect active.region_pick == true
+drag 400 400 700 600
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Choose another region"
+key escape
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Hide the zoomed region"
+click "icon:Zoom a region"
+screenshot shot_zoom_pick.png
+click "button:Use the previous region"
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Hide the zoomed region"
+click "icon:Zoom a region"
+key enter
+expect active.region_pick == false
+expect active.region == "0.147 0.450 0.291 0.345"
+click "icon:Hide the zoomed region"
 
 # ---- minimal (Preview-like) mode
 sidebar hide
@@ -188,8 +292,16 @@ expect courses.count == 4
 wait-for "Artificial Neural Networks and Deep Learning"
 wait-for "Economia e Organizzazione Aziendale II"
 screenshot shot_courses.png
+# a course opens in a tab of its own, beside the documents and videos
 click "Artificial Neural Networks and Deep Learning"
+expect view == library
+expect active.title == "Artificial Neural Networks and Deep Learning"
 wait-until courses.loading == false 5
+# Back returns to the course list it was chosen from; the tab stays
+back
+expect view == courses
+tab "Artificial Neural Networks"
+expect active.kind == course
 expect courses.open == "Artificial Neural Networks and Deep Learning"
 expect courses.sources == 2
 expect courses.recordings == 3
@@ -204,7 +316,7 @@ screenshot shot_materials.png
 click "00 - Intro.pdf"
 wait-until active.title == "00 - Intro" 10
 expect view == library
-view courses
+tab "Artificial Neural Networks"
 click "button:Download all (2)"
 wait-until courses.downloads == 0 10
 wait-until toast ~ "Cannot download 01 - Missing.pdf" 5
@@ -214,7 +326,7 @@ wait-until view == new 5
 expect form.slides ~ "materials/Artificial Neural Networks and Deep Learning"
 expect form.course == "Artificial Neural Networks and Deep Learning"
 expect form.videos == 0
-view courses
+tab "Artificial Neural Networks"
 click Recordings
 # transcribing: Webex says whether the teacher lets the recording be downloaded
 click "icon:Transcribe: Exe 6: Convolutional Neural Networks"
@@ -240,19 +352,31 @@ click "Recordings: Download"
 click "Documents: On demand"
 expect config.recordings == download
 expect config.documents == stream
-view courses
+tab "Artificial Neural Networks"
 click "icon:Transcribe: Lecture 9: Transfer Learning"
 wait-until form.videos == 2 15
 expect form.video ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
 expect form.slides ~ "/slides/Artificial Neural Networks and Deep Learning"
 # a downloaded recording plays from the course folder, not from Webex
-view courses
+tab "Artificial Neural Networks"
 wait-for "icon:Play the downloaded video: Lecture 9: Transfer Learning" 5
 click "icon:Play the downloaded video: Lecture 9: Transfer Learning"
 wait-until active.kind == video 5
 expect active.path ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
 expect courses.opening == false
-close
+# deleting it asks first; the tab playing it closes, and the file goes (test runs remove it, a real
+# one moves it to the Trash)
+tab "Artificial Neural Networks"
+click "icon:Delete the downloaded video: Lecture 9: Transfer Learning"
+wait-for "button:Move to Trash" 2
+screenshot shot_delete_confirm.png
+key escape
+frames 2
+click "icon:Delete the downloaded video: Lecture 9: Transfer Learning"
+wait-for "button:Move to Trash" 2
+click "button:Move to Trash"
+expect toast ~ "Moved 2026-11-19 Lecture 9 - Transfer Learning.mp4 to the Trash"
+expect active.path !~ "Recordings/2026-11-19 Lecture 9"
 # back to the defaults; the LLM tool
 view settings
 click "Recordings: On demand"
@@ -279,7 +403,7 @@ wait-job 30
 expect job.done == 2
 expect toast ~ "the notes are in"
 expect form.videos == 1
-view courses
+tab "Artificial Neural Networks"
 wait-for "icon:Open the notes: Lecture 9: Transfer Learning" 2
 click "icon:Open the notes: Lecture 9: Transfer Learning"
 wait-until active.path ~ "/out/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
@@ -289,14 +413,14 @@ view new
 set output out2
 start
 wait-job 30
-view courses
+tab "Artificial Neural Networks"
 click "icon:Open the notes: Lecture 9: Transfer Learning"
 wait-for "Notes in" 2
 screenshot shot_course_notes.png
 click "Notes in"
 wait-until active.path ~ "/out2/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
 close
-view courses
+tab "Artificial Neural Networks"
 # a recording opens in a tab at once: a loader while Webex gives its link, then the video there
 click "Lecture 9: Transfer Learning"
 wait-until active.kind == loading 2
@@ -306,8 +430,12 @@ screenshot shot_stream_loading.png
 wait-until active.kind == video 10
 expect active.playing == true
 expect active.path == fake://webex/rec1
+# Back returns to the course page the recording was opened from
+back
+expect active.kind == course
+expect active.title == "Artificial Neural Networks and Deep Learning"
 # opened again while its tab is open: that tab, without asking Webex
-view courses
+tab "Artificial Neural Networks"
 click "Lecture 9: Transfer Learning"
 wait-until view == library 2
 expect active.kind == video
@@ -316,15 +444,15 @@ seek 12
 pause
 close
 # closing the loading tab stops the opening
-view courses
+tab "Artificial Neural Networks"
 click "Lecture 9: Transfer Learning"
 wait-until active.kind == loading 2
 close
 expect courses.opening == false
 frames 40
-expect active.kind != video
+expect active.path !~ "Recordings/2026-11-19 Lecture 9"
 # its position is kept: reopening resumes there
-view courses
+tab "Artificial Neural Networks"
 wait-for "Lecture 9: Transfer Learning"
 click "Lecture 9: Transfer Learning"
 wait-until active.kind == video 10
@@ -333,7 +461,7 @@ expect active.time >= 11
 expect active.time < 14
 close
 # a recording whose video cannot be opened: its tab says so
-view courses
+tab "Artificial Neural Networks"
 wait-for "Lecture 0: warm-up"
 click "Lecture 0: warm-up"
 wait-until active.error ~ "Cannot play" 10
@@ -361,7 +489,7 @@ wait-until active.title ~ "slides" 10
 expect active.page == 2
 close
 close
-view courses
+tab "Artificial Neural Networks"
 click "All courses"
 # a course read moments ago opens as saved, without reading WeBeep again; the button reads it anew
 click "Artificial Neural Networks and Deep Learning"

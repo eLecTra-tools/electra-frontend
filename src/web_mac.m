@@ -32,6 +32,7 @@ static void dbg(NSString *what, NSURL *url) {
 @property double deadline, timeout, settledAt, scriptAt;
 @property int reruns;
 @property BOOL scripting, shown, maySignIn;
+@property BOOL placed;                    // the sign-in window has a remembered frame
 @property(strong) NSMutableArray<NSArray<NSString *> *> *hops;
 @property(strong) NSMutableSet<NSString *> *hopped;   // hops taken in this task (never twice)
 @property(copy) NSString *sessionFile;
@@ -49,7 +50,10 @@ static void dbg(NSString *what, NSURL *url) {
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];   // cookies kept between runs
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;   // no sound from players
     cfg.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";   // sites expect Safari, not "a web view"
-    NSRect frame = NSMakeRect(0, 0, 560, 760);
+    // Wide enough for the sign-in pages' desktop layout, where the QR code (for the CIE / SPID / Polimi
+    // app) shows beside the form without scrolling; at most 90% of the screen
+    NSRect screen = NSScreen.mainScreen ? NSScreen.mainScreen.visibleFrame : NSMakeRect(0, 0, 1280, 800);
+    NSRect frame = NSMakeRect(0, 0, fmin(1100, floor(screen.size.width * 0.9)), fmin(860, floor(screen.size.height * 0.9)));
     _view = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
     _view.navigationDelegate = self;
     _view.UIDelegate = self;
@@ -61,6 +65,10 @@ static void dbg(NSString *what, NSURL *url) {
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
     _window.contentView = _view;
+    _window.contentMinSize = NSMakeSize(480, 560);
+    // a size and place the user chose are kept (also across restarts); centered until then
+    _placed = [_window setFrameUsingName:@"eLecTraSignIn"];
+    [_window setFrameAutosaveName:@"eLecTraSignIn"];
     _state = WEB_IDLE;
     _hops = [NSMutableArray new];
     _hopped = [NSMutableSet new];
@@ -86,7 +94,10 @@ static void dbg(NSString *what, NSURL *url) {
 - (void)showWindow {
     if (self.shown) return;
     self.shown = YES;
-    [self.window center];
+    if (!self.placed) {   // the first time only: afterwards it opens where the user left it
+        [self.window center];
+        self.placed = YES;
+    }
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
