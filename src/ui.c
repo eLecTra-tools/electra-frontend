@@ -592,6 +592,12 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
     case ICON_CHEVRON:
         L(0.38f, 0.22f, 0.66f, 0.5f); L(0.66f, 0.5f, 0.38f, 0.78f);
         break;
+    case ICON_TRASH:   // a lid with a handle over a can with two grooves
+        L(0.16f, 0.27f, 0.84f, 0.27f);
+        L(0.39f, 0.27f, 0.42f, 0.15f); L(0.41f, 0.15f, 0.59f, 0.15f); L(0.58f, 0.15f, 0.61f, 0.27f);
+        L(0.25f, 0.28f, 0.3f, 0.86f); L(0.29f, 0.86f, 0.71f, 0.86f); L(0.7f, 0.86f, 0.75f, 0.28f);
+        L(0.43f, 0.42f, 0.44f, 0.72f); L(0.57f, 0.42f, 0.56f, 0.72f);
+        break;
     case ICON_GEAR:   // a ring with six teeth around a hub (9 shapes; the buffers hold 16)
         ARC(0.5f, 0.5f, 0.27f, 0, 360);
         ARC(0.5f, 0.5f, 0.1f, 0, 360);

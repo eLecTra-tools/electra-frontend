@@ -22,6 +22,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
 | No idle sleep while playing / working | ✅ | ❌ | ❌ |
+| Move to Trash (deleting a downloaded recording) | ✅ | ❌ | ❌ |
 | Courses (embedded browser for the Polimi sign-in) | ✅ WebKit | ❌ | ❌ |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
@@ -117,6 +118,12 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Elsewhere: a no-op. Windows needs `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED /
   ES_SYSTEM_REQUIRED)`; Linux `org.freedesktop.ScreenSaver.Inhibit` over D-Bus (or
   `systemd-inhibit`, or the XDG portal's `Inhibit` in a sandbox).
+
+### Moving files to the Trash — `src/platform.c` (`plat_trash`)
+- Deleting a downloaded course recording moves it to the Trash, so it can be put back. macOS:
+  `-[NSFileManager trashItemAtURL:resultingItemURL:error:]` through the Objective-C runtime.
+- Elsewhere: not supported (the app says so and keeps the file). Linux needs `gio trash` or the
+  freedesktop.org Trash spec; Windows `SHFileOperationW` with `FOF_ALLOWUNDO` (or `IFileOperation`).
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through

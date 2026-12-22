@@ -468,8 +468,12 @@ void app_follow_link(const char *uri, const char *doc_path) {
     switch (t.kind) {
     case LK_VIDEO:
         if (courses_is_stream(t.path)) app_open(t.path, -1, t.seconds, true);   // a recording on Webex
-        else if (access(t.path, R_OK) != 0) toast(true, "Recording not found: %s", base_name(t.path));
-        else app_open(t.path, -1, t.seconds, true);
+        else if (access(t.path, R_OK) == 0) app_open(t.path, -1, t.seconds, true);
+        else {   // a downloaded recording the user deleted plays on Webex
+            char stream[PATH_LEN];
+            if (courses_stream_for_file(t.path, stream, sizeof(stream))) app_open(stream, -1, t.seconds, true);
+            else toast(true, "Recording not found: %s", base_name(t.path));
+        }
         break;
     case LK_PDF:
         if (!strncmp(t.path, "http", 4)) {   // a course document on WeBeep: fetched with the sign-in

@@ -176,6 +176,19 @@ void plat_keep_awake(int level) {
 }
 
 int plat_awake_level(void) { return awake_level; }
+
+bool plat_trash(const char *path, char *err, int errlen) {
+    id fm = MSG(id, (id)objc_getClass("NSFileManager"), "defaultManager");
+    id url = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), nsstring(path));
+    id error = NULL;
+    BOOL ok = ((BOOL (*)(id, SEL, id, id *, id *))objc_msgSend)(fm, sel_registerName("trashItemAtURL:resultingItemURL:error:"), url,
+                                                                  NULL, &error);
+    if (!ok) {
+        const char *why = error ? MSG(const char *, MSG(id, error, "localizedDescription"), "UTF8String") : NULL;
+        snprintf(err, errlen, "%s", why ? why : "it could not be moved to the Trash");
+    }
+    return ok;
+}
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
@@ -189,6 +202,12 @@ double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClic
 // TODO: SetThreadExecutionState on Windows; org.freedesktop.ScreenSaver.Inhibit (D-Bus) on Linux
 void plat_keep_awake(int level) { (void)level; }
 int plat_awake_level(void) { return AWAKE_NONE; }
+// TODO: `gio trash` (or the XDG trash spec) on Linux; SHFileOperation with FOF_ALLOWUNDO on Windows
+bool plat_trash(const char *path, char *err, int errlen) {
+    (void)path;
+    snprintf(err, errlen, "moving files to the trash is not supported here yet");
+    return false;
+}
 #endif
 
 #ifdef _WIN32

@@ -152,6 +152,11 @@ int courses_downloads_active(void);
 void courses_recording_path(const Recording *r, char *out, int outlen);
 int courses_recording_state(const Recording *r, double *progress);   // REC_*
 void courses_transcribe(const Recording *r);
+// Moves a downloaded recording (courses_recording_path) to the Trash; false, with the reason in
+// err, when it is not there or still downloading. Links to the file then open it on Webex, when
+// it was ever played or transcribed from there (courses_stream_for_file).
+bool courses_delete_recording(const Recording *r, char *err, int errlen);
+bool courses_stream_for_file(const char *file, char *out, int outlen);
 
 // A file arrived for THEN_OPEN / THEN_TRANSCRIBE, or a link to open (then == THEN_OPEN, path a URL)
 typedef struct {

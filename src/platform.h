@@ -59,4 +59,7 @@ enum { AWAKE_NONE, AWAKE_SYSTEM, AWAKE_DISPLAY };
 void plat_keep_awake(int level);
 int plat_awake_level(void);   // what is held now (AWAKE_NONE where unsupported)
 
+// Moves a file to the Trash (it can be put back from there). On failure err says why.
+bool plat_trash(const char *path, char *err, int errlen);
+
 #endif

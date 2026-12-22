@@ -263,14 +263,21 @@ static void draw_notes_menu(Rectangle view) {
 // The notes button of a recording row, when it has notes: opens them, or the list of them.
 // Returns the width taken from the right.
 // A recording downloaded into the course folder plays from there: no Webex, works offline. It
-// starts where it was left when streamed.
+// starts where it was left when streamed. Next to it, a button moves the file to the Trash.
+static char del_key[160];       // the recording whose deletion is being confirmed, "" when none
+static Rectangle del_button;    // its button, as drawn this frame
+static bool del_seen;           // the button was drawn this frame (its row is on screen)
+
 static float local_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
     char path[2048];
     courses_recording_path(rec, path, sizeof(path));
     *on_button = false;
     if (!FileExists(path)) return 0;
+    int st = courses_recording_state(rec, NULL);
+    bool busy = st == REC_PREPARING || st == REC_QUEUED || st == REC_DOWNLOADING;
     Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
-    *on_button = ui_hover(btn);
+    Rectangle del = { btn.x - 34, btn.y, 30, 30 };
+    *on_button = ui_hover(btn) || ui_hover(del);
     char name[320];
     snprintf(name, sizeof(name), "Play the downloaded video: %s", rec->title);
     if (ui_icon_button(btn, ICON_VIDEO, name, visible)) {
@@ -278,8 +285,83 @@ static float local_action(Rectangle it, float right, const Recording *rec, bool 
         double dur = 0, t = stream ? courses_position(stream, &dur) : 0;
         app_open(path, -1, t > 5 && (dur <= 0 || t < dur - 15) ? t : 0, true);
     }
-    if (*on_button) ui_tooltip("Play the downloaded video (from the course folder, not from Webex)");
-    return 38;
+    if (ui_hover(btn)) ui_tooltip("Play the downloaded video (from the course folder, not from Webex)");
+    bool asking = !strcmp(del_key, rec->key);
+    if (asking) {
+        del_button = del;
+        del_seen = true;
+        ui_rounded(del, 0.3f, (Color){ T.danger.r, T.danger.g, T.danger.b, 50 });
+    }
+    snprintf(name, sizeof(name), "Delete the downloaded video: %s", rec->title);
+    if (ui_icon_button(del, ICON_TRASH, name, visible && !busy)) {
+        if (asking) del_key[0] = '\0';
+        else {
+            snprintf(del_key, sizeof(del_key), "%s", rec->key);
+            del_button = del;
+            del_seen = true;
+            menu_key[0] = '\0';   // one popup at a time
+        }
+    }
+    if (ui_hover(del) && !asking) ui_tooltip("Delete the downloaded video (moves it to the Trash)");
+    return 72;
+}
+
+static void fmt_size(long long bytes, char *out, int outlen) {
+    if (bytes >= 1000LL * 1000 * 1000) snprintf(out, outlen, "%.1f GB", bytes / 1e9);
+    else snprintf(out, outlen, "%lld MB", (bytes + 500000) / 1000000);
+}
+
+// "Move to the Trash?" under the delete button of a downloaded recording
+static void draw_delete_confirm(Rectangle view) {
+    if (!del_key[0]) return;
+    Recording *rec = NULL;
+    for (int i = 0; i < CO.nrecs && !rec; i++) if (!strcmp(CO.recs[i].key, del_key)) rec = &CO.recs[i];
+    char path[2048];
+    if (rec) courses_recording_path(rec, path, sizeof(path));
+    struct stat st;
+    if (!rec || !del_seen || stat(path, &st) != 0 || inp_key_pressed(KEY_ESCAPE)) {
+        del_key[0] = '\0';
+        return;
+    }
+    const float w = fminf(420, view.width - 40), h = 136;
+    Rectangle box = { del_button.x + del_button.width - w, del_button.y + del_button.height + 6, w, h };
+    if (box.y + box.height > view.y + view.height) box.y = del_button.y - 6 - box.height;
+    if (box.x < view.x + 8) box.x = view.x + 8;
+    if (inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(box) && !ui_hover(del_button)) {
+        del_key[0] = '\0';
+        return;
+    }
+    ui_rounded((Rectangle){ box.x - 1, box.y - 1, box.width + 2, box.height + 2 }, 0.08f, T.border);
+    ui_rounded(box, 0.08f, T.panel);
+    float x = box.x + 16, tw = box.width - 32;
+    ui_text(F.bold, "Move the downloaded video to the Trash?", x, box.y + 14, T.text);
+    const char *base = strrchr(path, '/');
+    char size[32], line[600], shown[600];
+    fmt_size((long long)st.st_size, size, sizeof(size));
+    snprintf(line, sizeof(line), "%s  -  %s", base ? base + 1 : path, size);
+    ui_ellipsize(F.small, line, tw, shown, sizeof(shown));
+    ui_text(F.small, shown, x, box.y + 40, T.muted);
+    const char *after = courses_stream_of(rec) ? "Its notes will play the recording on Webex instead."
+                                               : "Its notes will not find the video until it is downloaded again.";
+    ui_text_in(F.small, after, (Rectangle){ x, box.y + 58, tw, 18 }, 0, T.muted);
+    Rectangle cancel = { box.x + box.width - 16 - 90, box.y + h - 46, 90, 32 };
+    Rectangle go = { cancel.x - 10 - 150, cancel.y, 150, 32 };
+    if (ui_button(cancel, "Cancel", BTN_SECONDARY, ICON_NONE)) {
+        del_key[0] = '\0';
+        return;
+    }
+    if (ui_button(go, "Move to Trash", BTN_DANGER, ICON_TRASH)) {
+        del_key[0] = '\0';
+        for (int i = A.ntabs - 1; i >= 0; i--)   // a tab playing it closes first (its file goes away)
+            if (A.tabs[i].kind == TAB_VIDEO && !strcmp(video_path(A.tabs[i].video), path)) app_close_tab(i);
+        char err[512] = "";
+        if (courses_delete_recording(rec, err, sizeof(err))) toast(false, "Moved %s to the Trash", base ? base + 1 : path);
+        else {
+            char msg[700];
+            snprintf(msg, sizeof(msg), "Cannot delete the video: %s", err);
+            toast(true, "%s", msg);
+        }
+    }
 }
 
 static float notes_action(Rectangle it, float right, const Recording *rec, bool visible, bool *on_button) {
@@ -304,6 +386,7 @@ static float notes_action(Rectangle it, float right, const Recording *rec, bool 
         if (n == 1) app_open(paths[0], -1, -1, true);
         else if (open) menu_key[0] = '\0';
         else {
+            del_key[0] = '\0';   // one popup at a time
             snprintf(menu_key, sizeof(menu_key), "%s", rec->key);
             menu_button = btn;
             menu_seen = true;
@@ -591,7 +674,7 @@ static void draw_course(Rectangle r, float top) {
     }
     top = course_tabs(r, top);
     if (course_tab == 1) {
-        menu_key[0] = '\0';
+        menu_key[0] = del_key[0] = '\0';
         if (CO.course_error[0]) {
             ui_text_in(F.small, CO.course_error, (Rectangle){ r.x + pad, top - 8, r.width - 2 * pad, 18 }, 0, T.danger);
             top += 14;
@@ -609,7 +692,7 @@ static void draw_course(Rectangle r, float top) {
         top += 46;
     }
     Rectangle list = { r.x, top, r.width, r.y + r.height - top };
-    menu_seen = false;
+    menu_seen = del_seen = false;
     const float row_h = 58, head_h = 44;
     float content = CO.nsources * head_h + CO.nrecs * (row_h + 4) + 20;
     float y = list.y - scroll_area(list, &course_scroll, content);
@@ -664,6 +747,7 @@ static void draw_course(Rectangle r, float top) {
     }
     EndScissorMode();
     draw_notes_menu(r);   // over the rows, and drawn last so that it owns its clicks
+    draw_delete_confirm(r);
 }
 
 void draw_courses_view(Rectangle r) {
@@ -671,7 +755,7 @@ void draw_courses_view(Rectangle r) {
     float pad = 28;
     bool course = CO.open >= 0;
     Course *c = course ? &CO.courses[CO.open] : NULL;
-    if (!course) menu_key[0] = '\0';
+    if (!course) menu_key[0] = del_key[0] = '\0';
     float tx;
     if (course) {
         tx = header(r, "", "");

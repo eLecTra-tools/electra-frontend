@@ -298,7 +298,19 @@ click "icon:Play the downloaded video: Lecture 9: Transfer Learning"
 wait-until active.kind == video 5
 expect active.path ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
 expect courses.opening == false
-close
+# deleting it asks first; the tab playing it closes, and the file goes (test runs remove it, a real
+# one moves it to the Trash)
+view courses
+click "icon:Delete the downloaded video: Lecture 9: Transfer Learning"
+wait-for "button:Move to Trash" 2
+screenshot shot_delete_confirm.png
+key escape
+frames 2
+click "icon:Delete the downloaded video: Lecture 9: Transfer Learning"
+wait-for "button:Move to Trash" 2
+click "button:Move to Trash"
+expect toast ~ "Moved 2026-11-19 Lecture 9 - Transfer Learning.mp4 to the Trash"
+expect active.path !~ "Recordings/2026-11-19 Lecture 9"
 # back to the defaults; the LLM tool
 view settings
 click "Recordings: On demand"
@@ -368,7 +380,7 @@ wait-until active.kind == loading 2
 close
 expect courses.opening == false
 frames 40
-expect active.kind != video
+expect active.path !~ "Recordings/2026-11-19 Lecture 9"
 # its position is kept: reopening resumes there
 view courses
 wait-for "Lecture 9: Transfer Learning"

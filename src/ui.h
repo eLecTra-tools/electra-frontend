@@ -33,7 +33,7 @@ enum {
     ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
     ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO,
     ICON_REWIND, ICON_FORWARD,  // open circular arrows ("10" goes inside, drawn as text)
-    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR
+    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR, ICON_TRASH
 };
 
 // Every interactive widget drawn in a frame is recorded so scripts can find and click it

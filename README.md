@@ -39,7 +39,9 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   each PDF it writes in `polimi/notes.tsv`, kept on sign-out; older notes are found by file name
   in the course's `Notes` folder, the output folder and the Library). A recording downloaded into the course
   folder (with *Course recordings: Download*) gets a **play** button that plays that file, offline and
-  without Webex, from where you left it streaming; clicking the row still streams it. The sign-in stays in eLecTra's own browser data until you sign out,
+  without Webex, from where you left it streaming; clicking the row still streams it. Its **trash** button moves the
+  file to the Trash after asking (a tab playing it closes); the notes' links to it then play the recording
+  on Webex (remembered in `polimi/removed.tsv`, kept on sign-out). The sign-in stays in eLecTra's own browser data until you sign out,
   including the Polimi and WeBeep sessions that a browser would end when it quits (kept in
   `polimi/sessions`, readable only by you); lists and positions are cached in the config folder
   (`polimi/`). A course page read in the last 30 minutes opens as saved, without asking WeBeep and
