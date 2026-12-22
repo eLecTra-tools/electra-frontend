@@ -163,6 +163,17 @@ drag 945 160 1300 360
 expect active.region_pick == false
 expect active.region == "0.675 0.037 0.325 0.345"
 screenshot shot_zoom.png
+# the divider between them shares the width (at x 829-857 in this window); dragged, the video takes
+# less of it, without a play/pause of the picture under it; a double click puts it back
+wait-for "item:Resize the zoomed region" 2
+expect active.region_split == 0.570
+drag 843 400 687 400
+expect active.region_split > 0.40
+expect active.region_split < 0.44
+expect active.playing == false
+screenshot shot_zoom_resized.png
+dblclick "Resize the zoomed region"
+expect active.region_split == 0.570
 expect active.region_enhance == false
 expect active.playing == false
 click "button:Enhance"

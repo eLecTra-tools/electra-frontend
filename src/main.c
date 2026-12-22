@@ -80,6 +80,9 @@ static const char *base_name(const char *p) {
     return s ? s + 1 : p;
 }
 
+#define ZOOM_SPLIT 0.57f   // (experimental) the video's share of the width beside a zoomed region
+static float clamp_split(float f) { return f < 0.25f ? 0.25f : f > 0.8f ? 0.8f : f; }
+
 static void fmt_clock(double s, char *out, int outlen) {
     int t = s > 0 ? (int)s : 0;
     if (t >= 3600) snprintf(out, outlen, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
@@ -128,7 +131,7 @@ void app_save_settings(void) {
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
     fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\nvideo_speed=%g\n",
             A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open, A.video_speed);
-    fprintf(f, "zoom_enhance=%d\n", A.zoom_enhance);
+    fprintf(f, "zoom_enhance=%d\nzoom_split=%.3f\n", A.zoom_enhance, A.zoom_split);
     if (A.last_zoom.width > 0)
         fprintf(f, "zoom_region=%.5f,%.5f,%.5f,%.5f\n", A.last_zoom.x, A.last_zoom.y, A.last_zoom.width, A.last_zoom.height);
     fclose(f);
@@ -138,6 +141,7 @@ static void load_settings(void) {
     snprintf(A.electra, sizeof(A.electra), "electra");
     A.sidebar_open = true;
     A.video_speed = 1;
+    A.zoom_split = ZOOM_SPLIT;
     char path[PATH_LEN], line[PATH_LEN + 64];
     config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "r");
@@ -160,6 +164,7 @@ static void load_settings(void) {
             else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
             else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
             else if (!strcmp(k, "zoom_enhance")) A.zoom_enhance = atoi(v) != 0;
+            else if (!strcmp(k, "zoom_split")) A.zoom_split = clamp_split((float)atof(v));
             else if (!strcmp(k, "zoom_region")) {
                 Rectangle z;
                 if (sscanf(v, "%f,%f,%f,%f", &z.x, &z.y, &z.width, &z.height) == 4 && z.width > 0 && z.height > 0 &&
@@ -1254,13 +1259,57 @@ static void zoom_pick(Tab *tab, Rectangle pic, Rectangle view) {
     zoom_use(tab, (Rectangle){ (r.x - pic.x) / pic.width, (r.y - pic.y) / pic.height, r.width / pic.width, r.height / pic.height });
 }
 
+// (experimental) The divider between the video and its zoomed region: dragged, it shares the width
+// between them (remembered); a double click puts it back. Returns true while it has the pointer, so
+// the picture does not take the press.
+static bool zoom_divider(Rectangle view, float lw, float gap) {
+    static bool dragging;
+    static float grab;          // where on the divider it was taken
+    static double last_press;   // for the double click
+    float mid = view.x + lw + gap / 2;   // the middle of the gap between the video and the region
+    Rectangle hit = { mid - gap, view.y, 2 * gap, view.height - CONTROLS_H };
+    char value[16];
+    snprintf(value, sizeof(value), "%.3f", A.zoom_split);
+    ui_register("item", "Resize the zoomed region", value, hit, true);
+    bool hover = ui_hover(hit);
+    if (hover && inp_pressed(MOUSE_BUTTON_LEFT)) {
+        double now = GetTime();
+        if (now - last_press < plat_double_click_interval()) {
+            A.zoom_split = ZOOM_SPLIT;
+            app_save_settings();
+            last_press = 0;
+        } else {
+            dragging = true;
+            grab = inp_mouse().x - (view.x + lw);
+            last_press = now;
+        }
+    }
+    if (dragging) {
+        A.zoom_split = clamp_split((inp_mouse().x - grab - view.x) / view.width);
+        if (!inp_down(MOUSE_BUTTON_LEFT)) {
+            dragging = false;
+            app_save_settings();
+        }
+    }
+    if (hover || dragging) {
+        ui_set_cursor(MOUSE_CURSOR_RESIZE_EW);
+        if (!dragging) ui_tooltip("Drag to resize the video and the zoomed region (double-click: as it was)");
+    }
+    // a grip in the middle of the gap: faint, brighter under the pointer
+    float x = view.x + floorf(view.width * A.zoom_split) + gap / 2;
+    Rectangle grip = { x - 2, hit.y + hit.height / 2 - 24, 4, 48 };
+    ui_rrect(grip, 2, (Color){ 255, 255, 255, (unsigned char)(dragging ? 200 : hover ? 150 : 45) });
+    return hover || dragging;
+}
+
 static void draw_video(Rectangle view, Tab *tab) {
     Video *v = tab->video;
     // (experimental) with a zoomed region: the video on the left, the region enlarged on the right
     Rectangle main_area = view, enhance_btn = { 0 };
+    bool on_divider = false;
     if (tab->zoom_on && tab->zoom.width > 0) {
         DrawRectangleRec(view, BLACK);
-        float lw = floorf(view.width * 0.57f), gap = 14;
+        float lw = floorf(view.width * A.zoom_split), gap = 14;
         main_area = (Rectangle){ view.x + gap, view.y, lw - gap, view.height };
         Rectangle side = { view.x + lw + gap, view.y + 24, view.width - lw - 2 * gap, view.height - 48 };
         video_draw(v, main_area);
@@ -1281,6 +1330,7 @@ static void draw_video(Rectangle view, Tab *tab) {
             if (ui_hover(b)) ui_tooltip(can ? "Stretch the contrast and sharpen: faint chalk stands out (it cannot add detail)"
                                             : "Needs OpenGL 3.3 shaders, not available here");
         }
+        on_divider = !tab->zoom_pick && zoom_divider(view, lw, gap);
         Rectangle pr = video_picture_rect(v, main_area);
         if (!tab->zoom_pick)
             DrawRectangleLinesEx((Rectangle){ pr.x + tab->zoom.x * pr.width, pr.y + tab->zoom.y * pr.height, tab->zoom.width * pr.width,
@@ -1325,7 +1375,7 @@ static void draw_video(Rectangle view, Tab *tab) {
     if (tab->zoom_pick) zoom_pick(tab, video_picture_rect(v, main_area), view);
     else ZP.dragging = false;
     // a press on a button over the picture is the button's, not a play/pause (or a double-click skip)
-    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick || ui_hover(enhance_btn));
+    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick || ui_hover(enhance_btn) || on_divider);
     draw_gesture_feedback(pic, v);
     if (!show) return;
 

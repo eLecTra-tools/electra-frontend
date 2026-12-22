@@ -321,6 +321,7 @@ static bool state_value(const char *key, char *out, int len) {
             }
             if (!strcmp(k, "region_pick")) return OUT("%s", t->zoom_pick ? "true" : "false");
             if (!strcmp(k, "region_enhance")) return OUT("%s", A.zoom_enhance ? "true" : "false");
+            if (!strcmp(k, "region_split")) return OUT("%.3f", A.zoom_split);   // the video's share of the width
             if (!strcmp(k, "region")) {   // the zoomed region shown, as 0..1 of the frame: "x y w h"
                 if (!t->zoom_on) return OUT("%s", "");
                 char z[96];

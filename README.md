@@ -13,7 +13,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   transcription or downloads it stays awake too, but the screen may turn off).
   *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such
   as Webex's camera tile, and it plays enlarged beside the video (bicubic filtering), outlined on the
-  original. The magnifier always picks a new region; while picking, the previous one (also from the
+  original; drag the grip between them to share the width differently (remembered; a double click
+  puts it back). The magnifier always picks a new region; while picking, the previous one (also from the
   last video: Webex keeps the camera in the same corner) is outlined and **Use the previous region**
   (`Enter`) takes it back. The toolbar hides the region or picks another one; `Esc` cancels picking.
   **Enhance** (under the region, remembered) stretches its contrast, boosts local contrast and

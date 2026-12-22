@@ -75,6 +75,7 @@ typedef struct {
     double video_speed;      // last chosen playback speed; videos open at it
     Rectangle last_zoom;     // (experimental) the region last zoomed, offered for the next video
     bool zoom_enhance;       // (experimental) the zoomed region with stretched contrast and sharpened
+    float zoom_split;        // (experimental) the share of the width the video takes beside a zoomed region
     double scrub_time;
 
     char toast[512];
