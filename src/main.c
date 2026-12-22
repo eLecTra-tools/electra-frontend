@@ -251,17 +251,39 @@ const char *app_tab_path(const Tab *t) {
          : t->kind == TAB_COURSE ? t->course->path : t->pending->path;
 }
 
+static const char *VIEW_PATHS[] = { NULL, "view:new", "view:courses", "view:settings" };   // by VIEW_*
+
+// Where the user is now, for the history: the active tab (a PDF's scroll, a video's time), or a view
+// other than the library ("view:courses")
+static bool current_place(HistEntry *h) {
+    Tab *t = A.view == VIEW_LIBRARY ? app_active_tab() : NULL;
+    if (A.view != VIEW_LIBRARY) snprintf(h->path, PATH_LEN, "%s", VIEW_PATHS[A.view]);
+    else if (t && app_tab_path(t)[0]) snprintf(h->path, PATH_LEN, "%s", app_tab_path(t));
+    else return false;
+    h->scroll = t && t->kind == TAB_PDF ? pdf_scroll(t->pdf) : 0;
+    h->time = t && t->kind == TAB_VIDEO ? video_time(t->video) : -1;
+    return true;
+}
+
+// The same place: same document or view, and for a PDF about the same scroll
+static bool same_place(const HistEntry *a, const HistEntry *b) {
+    return !strcmp(a->path, b->path) && fabsf(a->scroll - b->scroll) < 50;
+}
+
+// Before going somewhere else: where the user was goes on the history (Back returns there). The
+// same place twice in a row is kept once, at its latest position.
 static void remember_position(void) {
-    Tab *t = app_active_tab();
-    if (!t || !app_tab_path(t)[0]) return;
+    HistEntry now;
+    if (!current_place(&now)) return;
+    if (A.nhist && same_place(&A.hist[A.nhist - 1], &now)) {
+        A.hist[A.nhist - 1] = now;
+        return;
+    }
     if (A.nhist == MAX_HIST) {
         memmove(&A.hist[0], &A.hist[1], sizeof(HistEntry) * (MAX_HIST - 1));
         A.nhist--;
     }
-    HistEntry *h = &A.hist[A.nhist++];
-    snprintf(h->path, PATH_LEN, "%s", app_tab_path(t));
-    h->scroll = t->kind == TAB_PDF ? pdf_scroll(t->pdf) : 0;
-    h->time = t->kind == TAB_VIDEO ? video_time(t->video) : -1;
+    A.hist[A.nhist++] = now;
 }
 
 static void push_history_at(const char *path, float scroll) {
@@ -367,7 +389,10 @@ void app_open_course(int i) {
         c->id = CO.courses[i].id;
         snprintf(c->path, sizeof(c->path), "%s", path);
         snprintf(c->name, sizeof(c->name), "%s", CO.courses[i].name);
+        remember_position();
         k = insert_tab((Tab){ .kind = TAB_COURSE, .course = c });
+    } else if (k != A.active || A.view != VIEW_LIBRARY) {
+        remember_position();
     }
     A.active = k;
     A.view = VIEW_LIBRARY;
@@ -442,18 +467,40 @@ void app_close_tab(int i) {
     if (A.active < 0) A.active = 0;
 }
 
+// Back: to the last place on the history. A place where the user already is, or one that cannot be
+// opened any more (a deleted file), is skipped. A video goes back to its time (a closed recording
+// reopens there); a PDF to its scroll.
 void app_go_back(void) {
-    if (A.nhist == 0) return;
-    HistEntry h = A.hist[--A.nhist];
-    if (!app_open(h.path, -1, -1, false)) return;
-    Tab *t = app_active_tab();
-    if (t->kind == TAB_PDF) pdf_set_scroll(t->pdf, h.scroll);
-    else if (t->kind == TAB_VIDEO && h.time >= 0) video_seek(t->video, h.time);
+    HistEntry now;
+    bool here = current_place(&now);
+    while (A.nhist > 0) {
+        HistEntry h = A.hist[--A.nhist];
+        if (here && same_place(&h, &now) && h.time < 0) continue;
+        if (!strncmp(h.path, "view:", 5)) {
+            for (int v = 1; v < 4; v++) if (!strcmp(h.path, VIEW_PATHS[v])) A.view = v;
+            return;
+        }
+        bool reopening = courses_is_stream(h.path) && find_tab(h.path) < 0;
+        if (reopening) A.back_opening = true;   // its loading tab is no new place on the history
+        if (!app_open(h.path, -1, h.time, false)) {
+            A.back_opening = false;
+            continue;
+        }
+        Tab *t = app_active_tab();
+        if (t && t->kind == TAB_PDF && !strcmp(pdf_path(t->pdf), h.path)) pdf_set_scroll(t->pdf, h.scroll);
+        return;
+    }
 }
 
 static void set_active(int i) {
     if (i == A.active || i < 0 || i >= A.ntabs) return;
+    remember_position();
     A.active = i;
+}
+
+void app_set_active(int i) {
+    set_active(i);
+    A.view = VIEW_LIBRARY;
 }
 
 void app_set_sidebar(bool open) {
@@ -968,7 +1015,7 @@ static void draw_sidebar(Rectangle r) {
         ui_icon(ICON_DOC, (Rectangle){ it.x + 10, it.y + 8, 16, 16 }, open ? T.accent_hi : T.muted);
         ui_text_in(F.ui, A.lib[i].name, (Rectangle){ it.x + 34, it.y, it.width - 42, it.height }, 0, open ? T.text : T.muted);
         bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
-        if (ui_clicked(it, visible ? A.lib[i].name : NULL) && ui_hover(list)) app_open(A.lib[i].path, -1, -1, false);
+        if (ui_clicked(it, visible ? A.lib[i].name : NULL) && ui_hover(list)) app_open(A.lib[i].path, -1, -1, true);
     }
     EndScissorMode();
 }
@@ -1275,6 +1322,7 @@ static void sync_loading_tabs(char *msg) {
         if (t->pending->failed) {   // tried again
             t->pending->failed = false;
             t->pending->error[0] = '\0';
+            if (A.active != i || A.view != VIEW_LIBRARY) remember_position();
             A.active = i;
             A.view = VIEW_LIBRARY;
         }
@@ -1285,6 +1333,7 @@ static void sync_loading_tabs(char *msg) {
         for (int i = 0; i < A.ntabs; i++) {
             if (A.tabs[i].kind != TAB_VIDEO || strcmp(video_path(A.tabs[i].video), CO.opening_path) != 0) continue;
             courses_cancel_play();
+            if (A.active != i || A.view != VIEW_LIBRARY) remember_position();
             A.active = i;
             A.view = VIEW_LIBRARY;
             return;
@@ -1296,6 +1345,8 @@ static void sync_loading_tabs(char *msg) {
     snprintf(p->key, sizeof(p->key), "%s", CO.opening);
     snprintf(p->title, sizeof(p->title), "%s", CO.opening_title);
     snprintf(p->path, sizeof(p->path), "%s", CO.opening_path);
+    if (!A.back_opening) remember_position();   // where the recording was opened from (Back returns there)
+    A.back_opening = false;
     A.active = insert_tab((Tab){ .kind = TAB_LOADING, .pending = p });
     A.view = VIEW_LIBRARY;
 }

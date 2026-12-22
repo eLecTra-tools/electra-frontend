@@ -62,6 +62,7 @@ typedef struct {
     int ntabs, active;
     HistEntry hist[MAX_HIST];
     int nhist;
+    bool back_opening;       // Back is reopening a closed recording: its loading tab is not a new place
 
     char course[256], slides[PATH_LEN], output[PATH_LEN], electra[1024];
     char videos[RUN_MAX_VIDEOS][PATH_LEN];
@@ -113,6 +114,7 @@ void app_save_settings(void);
 void app_set_video_speed(Video *v, double speed);   // also the speed new videos open at
 bool app_open(const char *path, int page, double seconds, bool remember);   // PDF or video
 void app_close_tab(int i);
+void app_set_active(int i);   // the tab in front (the place left goes on the history)
 void app_go_back(void);
 void app_follow_link(const char *uri, const char *doc_path);
 void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen);

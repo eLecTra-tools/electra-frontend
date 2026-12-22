@@ -73,6 +73,10 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Finding text** in a PDF: `Cmd+F` (or the magnifier in the toolbar) opens a find bar; matches (any case)
   are highlighted as the pages are searched, and the first one from the page you are on is shown.
   `Enter` / `Cmd+G` go to the next one, with `Shift` to the previous one; `Esc` closes the bar.
+- **Back** (the arrow in the toolbars, `Cmd+[` or `Backspace`) returns to where you were before: the tab you
+  switched from, the document a link or the sidebar left, the course page a recording was played from,
+  the course list a course was opened from; at the same page or time. A recording that was closed
+  reopens there, and a document that is gone is skipped.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh

@@ -108,6 +108,15 @@ expect active.page == 2
 back
 idle
 expect active.title == notes
+# Back after choosing a tab returns to the tab before; after opening from the sidebar too
+tab slides
+expect active.title == slides
+back
+expect active.title == notes
+click "item:slides"
+expect active.title == slides
+back
+expect active.title == notes
 
 # ---- built-in video player
 link "Play recording"
@@ -288,6 +297,11 @@ click "Artificial Neural Networks and Deep Learning"
 expect view == library
 expect active.title == "Artificial Neural Networks and Deep Learning"
 wait-until courses.loading == false 5
+# Back returns to the course list it was chosen from; the tab stays
+back
+expect view == courses
+tab "Artificial Neural Networks"
+expect active.kind == course
 expect courses.open == "Artificial Neural Networks and Deep Learning"
 expect courses.sources == 2
 expect courses.recordings == 3
@@ -416,6 +430,10 @@ screenshot shot_stream_loading.png
 wait-until active.kind == video 10
 expect active.playing == true
 expect active.path == fake://webex/rec1
+# Back returns to the course page the recording was opened from
+back
+expect active.kind == course
+expect active.title == "Artificial Neural Networks and Deep Learning"
 # opened again while its tab is open: that tab, without asking Webex
 tab "Artificial Neural Networks"
 click "Lecture 9: Transfer Learning"

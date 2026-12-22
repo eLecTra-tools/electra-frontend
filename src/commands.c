@@ -687,8 +687,7 @@ static int c_tab(SB *out) {
         for (int i = 0; i < A.ntabs; i++) if (strcasestr(app_tab_title(&A.tabs[i]), arg(1))) { idx = i; break; }
     }
     if (idx < 0 || idx >= A.ntabs) return fail(out, "no such tab");
-    A.active = idx;
-    A.view = VIEW_LIBRARY;
+    app_set_active(idx);   // as a click on the tab: the place left goes on the history
     sb_puts(out, ",\"tab\":");
     tab_json(out, idx);
     return C_OK;
