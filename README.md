@@ -4,6 +4,26 @@ Native viewer and front-end for the `electra` lecture-transcription pipeline (C,
 The pipeline is the eLecTra backend repository; this one is cloned into its `gui/` folder, and the
 backend's `./install.sh` puts `electra` where the app finds it (see the backend's README).
 
+## Install (macOS 15 or later, Apple silicon)
+
+Paste this into Terminal (with the repository's `owner/name`):
+
+```sh
+curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | bash
+```
+
+or download the `.dmg` from the Releases page and drag eLecTra into Applications. Releases are not
+notarized by Apple, so macOS blocks the first start of an app downloaded with a browser: open it once,
+then *System Settings › Privacy & Security › Open Anyway*. The Terminal way does not have this step.
+
+The app has everything inside except LaTeX and the speech model (about 360 MB): it offers to download
+them, into `~/Library/eLecTra`, when you first use it. Writing notes also needs an AI command-line tool
+of yours (Claude Code, Gemini CLI, ...), chosen in Settings. Reading, playing and Courses need neither.
+
+To uninstall, delete `eLecTra.app`, `~/Library/eLecTra` and `~/.config/eLecTra`.
+
+## What it does
+
 - **Library**: lecture PDFs in tabs; slide badges open the deck at the right page, video badges play the
   recording in a built-in player tab at the right moment.
 - **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
@@ -82,6 +102,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   reopens there, and a document that is gone is skipped.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
+## Build from source
+
 ```sh
 brew install raylib mupdf ffmpeg
 make && ./electra-gui [file.pdf | video | folder]
@@ -95,6 +117,23 @@ Homebrew libraries where they are installed, so it runs on a Mac that has them. 
 folders from Finder (*Open With*, or dropped on its Dock icon), and runs `electra` through your login shell
 like the bare binary. WebKit keeps the bundle's browser data apart from the bare binary's, so the first
 start of the app may ask you to sign in to Polimi again.
+
+## Releases
+
+```sh
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+GitHub then builds the app, tries it on a fresh Mac (installs it with `install.sh`, transcribes a spoken
+test lecture) and publishes the release (`.github/workflows/release.yml`). The backend comes from
+`<owner>/electra-backend`, at the same tag if it has one; the repository variable `BACKEND_REPO` names
+another. It must be public for the workflow to read it.
+
+`make release` builds the same on this Mac, into `build/dist` (needs `brew install ghostscript cmake`
+too; the backend is the folder this repository is in, or `BACKEND=...`), and `packaging/try_release.sh
+build/dist` tries it. With an Apple Developer ID, `SIGN_IDENTITY` and `NOTARY_PROFILE` sign and notarize
+it, and *Open Anyway* is no longer needed. The release contains programs under the GPL and AGPL
+(`packaging/THIRD-PARTY.txt`), which the license of this repository has to allow for.
 
 ## Scripting
 
@@ -137,7 +176,8 @@ you can keep using the app while an agent drives it.
 make test               # unit tests: links, runner, script language, video decoder
 make test-asan          # ...under AddressSanitizer + UBSan
 make test-tsan          # ...under ThreadSanitizer
-make test-gui           # end-to-end: tests/gui_smoke.ectl against generated fixtures (needs a display)
+make test-setup         # the first-use download offer of a release
+make test-gui           # end-to-end (test-setup too): tests/gui_smoke.ectl against generated fixtures (needs a display)
 make test-gui-asan      # end-to-end with a sanitized build of the whole app
 make test-gui-tsan
 make test-stream        # streaming in real time through network faults (tests/slow_http.py), ~1 min

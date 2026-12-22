@@ -9,6 +9,7 @@
 #include "input.h"
 #include "links.h"
 #include "platform.h"
+#include "setup.h"
 #include "ui.h"
 
 #include <ctype.h>
@@ -645,6 +646,9 @@ bool app_start_job(void) {
     else if (!A.course[0]) snprintf(A.form_error, sizeof(A.form_error), "Enter the course name.");
     else if (A.nvideos == 0) snprintf(A.form_error, sizeof(A.form_error), "Add at least one lecture video.");
     else if (!A.output[0]) snprintf(A.form_error, sizeof(A.form_error), "Choose an output folder.");
+    else if (!A.opt_skip_latex && setup_bundled()[0] && !CFG.llm_cli[0]) snprintf(A.form_error, sizeof(A.form_error), "Choose the notes writer in Settings.");
+    else if (setup_electra(A.electra) != A.electra && setup_state() != SETUP_READY && setup_state() != SETUP_NONE)
+        snprintf(A.form_error, sizeof(A.form_error), "Download LaTeX and the speech model first (above).");
     if (A.form_error[0]) return false;
 
     const char *args[RUN_MAX_VIDEOS + 16];
@@ -652,7 +656,7 @@ bool app_start_job(void) {
     const char *vids[RUN_MAX_VIDEOS];
     for (int i = 0; i < A.nvideos; i++) vids[i] = job_videos[i];
     char err[512];
-    if (!runner_start(&A.run, A.electra, args, n, vids, A.nvideos, job_out, err, sizeof(err))) {
+    if (!runner_start(&A.run, setup_electra(A.electra), args, n, vids, A.nvideos, job_out, err, sizeof(err))) {
         snprintf(A.form_error, sizeof(A.form_error), "%s", err);
         return false;
     }
@@ -1966,6 +1970,34 @@ static void draw_progress(Rectangle c) {
     draw_log((Rectangle){ c.x, y, c.width, c.y + c.height - y });
 }
 
+// The app's own electra needs LaTeX and the speech model, downloaded once: a bar over the form
+// offers it, then shows how far it is. Returns the height it takes, 0 when there is nothing to do.
+static float draw_setup(Rectangle r) {
+    int st = setup_state();
+    if (strcmp(setup_electra(A.electra), setup_bundled()) != 0) return 0;   // another electra is chosen
+    if (st != SETUP_NEEDED && st != SETUP_RUNNING && st != SETUP_FAILED) return 0;
+    char title[600], what[512];
+    setup_message(what, sizeof(what));
+    if (st == SETUP_NEEDED) {
+        snprintf(title, sizeof(title), "One download before the first transcription (%d MB)", setup_missing_mb());
+        snprintf(what, sizeof(what), "LaTeX and the speech model, kept in ~/Library/eLecTra. No password needed.");
+    } else {
+        snprintf(title, sizeof(title), st == SETUP_RUNNING ? "Getting ready to transcribe" : "The download did not finish");
+    }
+    ui_rounded(r, 0.18f, T.surface);
+    float bw = st == SETUP_RUNNING ? 0 : 130;
+    ui_text_in(F.bold, title, (Rectangle){ r.x + 16, r.y + 10, r.width - bw - 48, 22 }, 0, T.text);
+    ui_text_in(F.small, what, (Rectangle){ r.x + 16, r.y + 33, r.width - bw - 48, 20 }, 0, st == SETUP_FAILED ? T.danger : T.muted);
+    if (st == SETUP_RUNNING) {
+        Rectangle bar = { r.x + 16, r.y + r.height - 7, r.width - 32, 3 };
+        ui_rounded(bar, 1, T.border);
+        ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)setup_progress(), bar.height }, 1, T.accent);
+    } else if (ui_button((Rectangle){ r.x + r.width - bw - 16, r.y + 15, bw, 34 }, st == SETUP_FAILED ? "Try again" : "Download", BTN_PRIMARY, ICON_DOWNLOAD)) {
+        setup_start();
+    }
+    return r.height + 16;
+}
+
 static void draw_new_view(Rectangle r) {
     DrawRectangleRec(r, T.bg);
     float pad = 28, tx = r.x + pad;
@@ -1977,6 +2009,7 @@ static void draw_new_view(Rectangle r) {
     ui_text(F.ui, "Runs electra in the background: audio, Whisper transcript, slide matching, LaTeX and PDF.",
             r.x + pad, r.y + 50, T.muted);
     float top = r.y + 88;
+    top += draw_setup((Rectangle){ r.x + pad, top - 4, r.width - 2 * pad, 64 });
     float form_w = fminf(420, (r.width - 3 * pad) * 0.45f);
     draw_form((Rectangle){ r.x + pad, top, form_w, r.height - (top - r.y) - pad });
     float px = r.x + pad + form_w + pad;
@@ -2161,7 +2194,7 @@ static void app_frame(bool live) {
         }
     }
     // no idle sleep while a lecture plays (screen on), nor during a transcription or downloads
-    plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() ? AWAKE_SYSTEM : AWAKE_NONE);
+    plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() || setup_state() == SETUP_RUNNING ? AWAKE_SYSTEM : AWAKE_NONE);
 
     // sidebar slide animation
     float target = A.sidebar_open ? SIDEBAR_W : 0;
@@ -2270,6 +2303,9 @@ int main(int argc, char **argv) {
         TraceLog(LOG_ERROR, "MuPDF initialization failed");
         return 1;
     }
+    char conf[PATH_LEN];
+    config_file(conf, sizeof(conf), "gui.conf");
+    if (setup_bundled()[0] && !FileExists(conf)) A.view = VIEW_NEW;   // first use: where the download is offered
     load_settings();
     app_scan_library();
     courses_init();

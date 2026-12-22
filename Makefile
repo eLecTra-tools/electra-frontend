@@ -3,6 +3,7 @@
 #   make run             build and launch
 #   make install         symlink electra-gui into ~/.local/bin
 #   make app             build/eLecTra.app (macOS), ad-hoc signed
+#   make release         build/dist: the self-contained app as a .dmg, for a GitHub release
 #   make install-app     ...and copy it into ~/Applications
 #
 # Tests
@@ -72,6 +73,10 @@ APP       := build/eLecTra.app
 BUNDLE_ID ?= org.electra.gui
 VERSION   ?= $(shell git log -1 --format=%cd --date=format:%Y.%m.%d 2>/dev/null || echo 1.0)
 ICONSET   := build/eLecTra.iconset
+
+# What a GitHub release offers (packaging/release.sh): a self-contained app in a disk image
+release:
+	packaging/release.sh
 
 app: $(TARGET) packaging/Info.plist
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(ICONSET)
@@ -184,7 +189,12 @@ define gui_test
 	@echo "screenshots: build/fixtures/shot_*.png"
 endef
 
-test-gui: $(TARGET) $(FIXTURES)
+# The first use of a release: its one-time download (tests/fake_bundled.sh stands in for it)
+test-setup: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_BUNDLED=$(CURDIR)/tests/fake_bundled.sh \
+	    $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/setup.ectl
+
+test-gui: $(TARGET) $(FIXTURES) test-setup
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -196,6 +206,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

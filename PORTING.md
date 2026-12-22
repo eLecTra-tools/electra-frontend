@@ -129,8 +129,11 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 ### App bundle — `Makefile` (`app`, `install-app`), `packaging/Info.plist`, `src/platform.c`
 - macOS only: `build/eLecTra.app` with the binary, `Info.plist` (document types for PDFs, movies and
   folders, `NSHighResolutionCapable`), an `.icns` from `--export-icon` (`sips`, `iconutil`), ad-hoc
-  signed. The Homebrew dylibs stay where they are (no `dylibbundler` into `Contents/Frameworks` yet),
-  so the bundle only runs where they are installed; sharing it would need that and a Developer ID.
+  signed. Its Homebrew dylibs stay where they are; `packaging/release.sh` makes the self-contained one
+  (libraries into `Contents/Frameworks` with `otool` / `install_name_tool`, tools into
+  `Contents/Helpers`, the backend and Python into `Contents/Resources`) as a DMG, for Apple silicon and
+  the macOS version it is built on or later. `setup.c` finds that backend with `_NSGetExecutablePath`;
+  elsewhere there is no bundled electra (AppImage or an installer would need the same).
 - Files from Finder and the Dock arrive as "open" Apple events: `plat_accept_opened_files` adds
   `application:openURLs:` to GLFW's `GLFWApplicationDelegate` class before the window is created.
   Linux needs a `.desktop` file (`Exec=electra-gui %F`, `MimeType=`); Windows file associations.

@@ -1,0 +1,14 @@
+# First use of a release: the app opens where it offers to download LaTeX and the speech model
+expect view == new
+wait-until setup == needed 5
+frames 3
+screenshot shot_setup.png
+click "button:Download"
+wait-until setup == failed 5
+frames 2
+click "button:Try again"
+wait-until setup == running 5
+wait 2000
+screenshot shot_setup_running.png
+wait-until setup == ready 8
+quit
