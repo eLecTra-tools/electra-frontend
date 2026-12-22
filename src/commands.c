@@ -310,6 +310,15 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
             if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
             if (!strcmp(k, "buffering")) return OUT("%s", video_buffering(t->video) ? "true" : "false");
+            {   // the network: seconds read ahead, waits for data, stalled connections, resumes
+                VDecStats st;
+                int stops;
+                video_stats(t->video, &st, &stops);
+                if (!strcmp(k, "buffered")) return OUT("%.1f", st.ahead);
+                if (!strcmp(k, "stops")) return OUT("%d", stops);
+                if (!strcmp(k, "stalls")) return OUT("%d", st.stalls);
+                if (!strcmp(k, "reopens")) return OUT("%d", st.reopens);
+            }
             if (!strcmp(k, "region_pick")) return OUT("%s", t->zoom_pick ? "true" : "false");
             if (!strcmp(k, "region_enhance")) return OUT("%s", A.zoom_enhance ? "true" : "false");
             if (!strcmp(k, "region")) {   // the zoomed region shown, as 0..1 of the frame: "x y w h"
@@ -631,10 +640,12 @@ static int c_refresh(SB *out) {
 }
 
 static int c_open(SB *out) {
-    if (!has_arg(1)) return fail(out, "usage: open <file.pdf|video> [page|time]");
+    if (!has_arg(1)) return fail(out, "usage: open <file.pdf|video|http(s) video URL> [page|time]");
     char p[PATH_LEN];
-    abs_path(arg(1), p, sizeof(p));
-    if (!FileExists(p)) return fail(out, "file not found");
+    bool url = !strncmp(arg(1), "http://", 7) || !strncmp(arg(1), "https://", 8);   // a stream (tests: slow_http.py)
+    if (url) snprintf(p, sizeof(p), "%s", arg(1));
+    else abs_path(arg(1), p, sizeof(p));
+    if (!url && !FileExists(p)) return fail(out, "file not found");
     int page = -1;
     double seconds = -1;
     if (has_arg(2)) {

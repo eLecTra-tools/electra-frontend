@@ -1,4 +1,10 @@
 // vdec.c - Threaded FFmpeg decoder: RGBA video frames + interleaved stereo float audio
+//
+// Two threads: the reader demuxes packets into a queue per stream, as far ahead as AHEAD_NET /
+// AHEAD_FILE seconds of media, and the decoder decodes from those queues whenever the frame queue or
+// the audio ring has room. A slow network read never holds up decoding, and for streams a large
+// read-ahead covers slow patches. The reader also watches the connection: no bytes for
+// STALL_SECONDS and it resumes reading where it was (a new HTTP request), then reopens the input.
 #include "vdec.h"
 
 #include <libavcodec/avcodec.h>
@@ -7,6 +13,7 @@
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/time.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
@@ -17,16 +24,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define VQ 5                 // decoded frames buffered ahead of the playhead
 #define AUDIO_SECONDS 4      // audio ring capacity (at 3x speed this lasts 1.3 s)
 #define STRETCH_CHUNK 1024   // samples fed to the tempo filter at a time
 #define MAX_SIDE 1920        // larger videos are scaled down to this width
-#define MAX_PENDING 1024     // demuxed video packets waiting for queue space (~40 s at 25 fps)
+#define AHEAD_FILE 3.0       // seconds of packets read ahead of the playing position: files
+#define AHEAD_NET 90.0       // streams: slow patches and stalls of the network go unnoticed
+#define MAX_QUEUED_BYTES (96 << 20)   // whatever the seconds, at most this much is held
+#define STALL_SECONDS 6.0    // a read that receives nothing for this long: the connection is dead
+#define MAX_FAILURES 4       // failed resumes in a row before the stream counts as broken
+#define RESUME_AHEAD 3.0     // a player that ran dry plays again once this much is buffered
+
+// Packets read and not decoded yet, oldest first
+typedef struct {
+    AVPacket **pkt;
+    int cap, head, count;
+} PacketQueue;
 
 struct VDec {
-    AVFormatContext *fmt;
-    AVCodecContext *vctx, *actx;
+    char *url;
+    AVFormatContext *fmt;    // reader thread only (after opening)
+    AVCodecContext *vctx, *actx;   // decoder thread only (after opening)
     int vidx, aidx;
     AVRational vtb, atb;
     double start;            // container start time, subtracted from every timestamp
@@ -35,19 +55,37 @@ struct VDec {
     int w, h, rate;
     double duration;
 
-    pthread_t thread;
-    bool thread_started;
+    pthread_t reader, decoder;
+    bool reader_started, decoder_started;
     atomic_bool abort_io;    // makes blocking network reads return (closing)
+    atomic_bool kick;        // makes a blocking read return because a seek wants the reader
     const atomic_bool *cancel;   // the caller's flag for giving up an open in progress
     bool network;            // read from a URL: buffers can run dry while data is on its way
     pthread_mutex_t lock;
-    pthread_cond_t wake;     // decoder waits here for space, a seek or quit
+    pthread_cond_t wake;     // both threads wait here for space, data, a seek or quit
+
+    // ---- the reader's watch on the connection (reader thread; the interrupt callback runs there)
+    bool reading;            // inside av_read_frame
+    int64_t io_pos;          // the input's byte position when it last moved
+    double io_moved;         // when that was (monotonic s)
+    bool stalled;            // the read was given up: nothing arrived for STALL_SECONDS
+    int64_t last_dts[2];     // the newest packet queued per stream (0 video, 1 audio): a resumed
+                             // read skips what it already has
 
     // ---- protected by lock
     bool quit, eof, seek_req;
+    bool read_done;          // the reader has everything (end of input) or gave up (read_error)
+    bool read_idle;          // the reader waits because the queues hold all they may
     bool read_error;         // the input failed before its end (a dropped or expired stream)
     double seek_to, drop_before;
-    unsigned serial;         // bumped on every seek; stale decoded data is discarded
+    unsigned serial;         // bumped on every seek; stale data is discarded
+    PacketQueue vq_pkts, aq_pkts;
+    int64_t queued_bytes;
+    double newest_v, newest_a;   // the latest pts read per stream since the last seek
+    double last_vpts;        // the frame taken last (the playing position of a silent video)
+    long long bytes_read;    // in all, for the read rate
+    double kbps;
+    int stalls, reopens;
     unsigned char *frames[VQ];
     double fpts[VQ];
     int vq_head, vq_count;
@@ -70,13 +108,15 @@ struct VDec {
 
     float *conv;             // resampler output, decoder thread only
     int conv_cap;
-
-    // Video packets read ahead of the decoded-frame queue, decoder thread only. Files often store
-    // video a second or more ahead of the matching audio: parking those packets lets the reader
-    // reach the audio instead of starving it while the frame queue is full.
-    AVPacket *pending[MAX_PENDING];
-    int pend_head, pend_count;
 };
+
+static double mono_s(void) { return av_gettime_relative() / 1e6; }
+
+static int debug_video(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("ELECTRA_DEBUG_VIDEO") != NULL;
+    return on;
+}
 
 static double ts_seconds(VDec *d, int64_t ts, AVRational tb) {
     if (ts == AV_NOPTS_VALUE) return NAN;
@@ -102,6 +142,37 @@ static int open_codec(VDec *d, int idx, AVCodecContext **out) {
     }
     *out = c;
     return 0;
+}
+
+/* ---------------------------------------------------------------- packet queues (under lock) */
+
+static bool pq_push(PacketQueue *q, AVPacket *p) {
+    if (q->count == q->cap) {
+        int cap = q->cap ? q->cap * 2 : 256;
+        AVPacket **grown = malloc(sizeof(AVPacket *) * cap);
+        if (!grown) return false;
+        for (int i = 0; i < q->count; i++) grown[i] = q->pkt[(q->head + i) % q->cap];
+        free(q->pkt);
+        q->pkt = grown;
+        q->cap = cap;
+        q->head = 0;
+    }
+    q->pkt[(q->head + q->count) % q->cap] = p;
+    q->count++;
+    return true;
+}
+
+static AVPacket *pq_pop(PacketQueue *q) {
+    if (!q->count) return NULL;
+    AVPacket *p = q->pkt[q->head];
+    q->head = (q->head + 1) % q->cap;
+    q->count--;
+    return p;
+}
+
+static void pq_clear(PacketQueue *q) {
+    for (AVPacket *p; (p = pq_pop(q));) av_packet_free(&p);
+    q->head = 0;
 }
 
 /* ---------------------------------------------------------------- decoder thread */
@@ -142,6 +213,7 @@ static void push_video(VDec *d, AVFrame *f, unsigned serial) {
     if (!d->quit && d->serial == serial) {
         d->fpts[slot] = pts;
         d->vq_count++;
+        pthread_cond_broadcast(&d->wake);
     }
     pthread_mutex_unlock(&d->lock);
 }
@@ -176,6 +248,7 @@ static void push_audio(VDec *d, AVFrame *f, unsigned serial) {
         written += chunk;
         d->ring_end = isnan(pts) ? d->ring_end + (double)chunk / d->rate : pts + (double)written / d->rate;
     }
+    pthread_cond_broadcast(&d->wake);   // the reader's read-ahead is measured from the ring
     pthread_mutex_unlock(&d->lock);
 }
 
@@ -190,32 +263,211 @@ static void decode_packet(VDec *d, AVCodecContext *c, AVPacket *pkt, AVFrame *f,
     }
 }
 
-static void drop_pending(VDec *d) {
-    while (d->pend_count > 0) {
-        av_packet_free(&d->pending[d->pend_head]);
-        d->pend_head = (d->pend_head + 1) % MAX_PENDING;
-        d->pend_count--;
-    }
-}
-
+// Decodes from the packet queues while the frame queue or the audio ring has room. Video and audio
+// are decoded independently, so files that store video a second or more ahead of the matching audio
+// never stall it.
 static void *decode_main(void *arg) {
     VDec *d = arg;
-    AVPacket *pkt = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
-    bool read_eof = false;   // demuxer exhausted; pending packets may remain
+    unsigned dec_serial = 0;
     for (;;) {
         pthread_mutex_lock(&d->lock);
-        bool vspace, aroom;
+        AVPacket *p = NULL;
+        AVCodecContext *c = NULL;
+        bool flush = false, drain = false;
         for (;;) {
-            vspace = d->vq_count < VQ;
-            // keep reading while at least 1/4 s of the audio ring is free, so a push never blocks for long
-            aroom = !d->actx || d->ring_count <= d->ring_cap - d->rate / 4;
-            bool can_decode = d->pend_count > 0 && vspace;
-            bool can_read = !read_eof && (d->pend_count == 0 || (aroom && d->pend_count < MAX_PENDING));
-            bool can_drain = read_eof && d->pend_count == 0 && !d->eof;
-            if (d->quit || d->seek_req || can_decode || can_read || can_drain) break;
+            if (d->quit) break;
+            if (d->serial != dec_serial) {   // a seek: the codecs forget what they had
+                flush = true;
+                break;
+            }
+            bool vspace = d->vq_count < VQ;
+            // keep at least 1/4 s of the audio ring free, so a push never blocks for long
+            bool aroom = !d->actx || d->ring_count <= d->ring_cap - d->rate / 4;
+            if (vspace && d->vq_pkts.count) {
+                p = pq_pop(&d->vq_pkts);
+                c = d->vctx;
+                break;
+            }
+            if (aroom && d->aq_pkts.count) {
+                p = pq_pop(&d->aq_pkts);
+                c = d->actx;
+                break;
+            }
+            if (d->read_done && !d->vq_pkts.count && !d->aq_pkts.count && !d->eof) {
+                drain = true;
+                break;
+            }
             pthread_cond_wait(&d->wake, &d->lock);
         }
+        if (d->quit) {
+            pthread_mutex_unlock(&d->lock);
+            break;
+        }
+        unsigned serial = flush ? d->serial : dec_serial;
+        if (p) {
+            d->queued_bytes -= p->size;
+            pthread_cond_broadcast(&d->wake);   // the reader may read again
+        }
+        pthread_mutex_unlock(&d->lock);
+
+        if (flush) {
+            avcodec_flush_buffers(d->vctx);
+            if (d->actx) avcodec_flush_buffers(d->actx);
+            if (d->swr) swr_init(d->swr);   // drop resampler history
+            dec_serial = serial;
+            continue;
+        }
+        if (p) {
+            decode_packet(d, c, p, frame, serial);
+            av_packet_free(&p);
+            continue;
+        }
+        if (drain) {   // everything read is decoded: what the decoders hold comes out
+            decode_packet(d, d->vctx, NULL, frame, serial);
+            if (d->actx) decode_packet(d, d->actx, NULL, frame, serial);
+            pthread_mutex_lock(&d->lock);
+            if (d->serial == serial) d->eof = true;
+            pthread_mutex_unlock(&d->lock);
+        }
+    }
+    av_frame_free(&frame);
+    return NULL;
+}
+
+/* ---------------------------------------------------------------- reader thread */
+
+// FFmpeg polls this during blocking I/O: non-zero aborts the operation
+static int interrupt_cb(void *arg) {
+    VDec *d = arg;
+    if (atomic_load(&d->abort_io) || (d->cancel && atomic_load(d->cancel)) || atomic_load(&d->kick)) return 1;
+    if (d->reading && d->network && d->fmt && d->fmt->pb) {
+        double t = mono_s();
+        int64_t pos = d->fmt->pb->pos;
+        if (pos != d->io_pos) {
+            d->io_pos = pos;
+            d->io_moved = t;
+        } else if (t - d->io_moved > STALL_SECONDS) {
+            d->stalled = true;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static bool is_url(const char *path) {
+    const char *p = strstr(path, "://");
+    return p && strncmp(path, "file://", 7) != 0;
+}
+
+static AVFormatContext *open_input(VDec *d, const char *path, int *err) {
+    AVFormatContext *fmt = avformat_alloc_context();
+    if (!fmt) {
+        *err = AVERROR(ENOMEM);
+        return NULL;
+    }
+    fmt->interrupt_callback = (AVIOInterruptCB){ interrupt_cb, d };
+    AVDictionary *opts = NULL;
+    if (d->network) {
+        av_dict_set(&opts, "reconnect", "1", 0);             // resume after a dropped connection
+        av_dict_set(&opts, "reconnect_on_network_error", "1", 0);
+        av_dict_set(&opts, "reconnect_delay_max", "4", 0);
+        av_dict_set(&opts, "rw_timeout", "15000000", 0);     // µs without data: a backstop for the watch above
+    }
+    *err = avformat_open_input(&fmt, path, NULL, &opts);
+    av_dict_free(&opts);
+    return *err < 0 ? NULL : fmt;   // avformat_open_input frees fmt on failure
+}
+
+// Where reading should go on after a failure: the earliest of the streams' newest packets
+static double resume_point(VDec *d) {
+    pthread_mutex_lock(&d->lock);
+    double t = d->newest_v;
+    if (d->actx && d->newest_a < t) t = d->newest_a;
+    if (!isfinite(t)) t = d->seek_to;
+    pthread_mutex_unlock(&d->lock);
+    return t < 0 ? 0 : t;
+}
+
+static void seek_input(VDec *d, double t) {
+    int64_t ts = (int64_t)((t + d->start) * AV_TIME_BASE);
+    avformat_seek_file(d->fmt, -1, INT64_MIN, ts, ts, 0);   // nearest keyframe at or before ts
+}
+
+// The same input opened anew (a fresh connection), at t. *err: why it could not
+static bool reopen_input(VDec *d, double t, int *err) {
+    d->reading = false;   // opening has its own timeout (rw_timeout)
+    AVFormatContext *fmt = open_input(d, d->url, err);
+    if (!fmt) return false;
+    bool same = (int)fmt->nb_streams > d->vidx && (d->aidx < 0 || (int)fmt->nb_streams > d->aidx) &&
+                fmt->streams[d->vidx]->codecpar->codec_id == d->vctx->codec_id &&
+                (d->aidx < 0 || fmt->streams[d->aidx]->codecpar->codec_id == d->actx->codec_id);
+    if (!same) {
+        avformat_close_input(&fmt);
+        *err = AVERROR_INVALIDDATA;
+        return false;
+    }
+    avformat_close_input(&d->fmt);
+    d->fmt = fmt;
+    seek_input(d, t);
+    return true;
+}
+
+static void trace(VDec *d, const char *what) {
+    if (!debug_video()) return;
+    pthread_mutex_lock(&d->lock);
+    double pos = d->actx ? d->ring_end - (double)d->ring_count / d->rate : d->last_vpts;
+    double newest = d->actx ? d->newest_a : d->newest_v;
+    fprintf(stderr, "vdec %.1f %s: at %.1f, read to %.1f (%d+%d packets, %.1f MB), %.0f kB/s, ring %.1f s, frames %d\n", mono_s(), what,
+            pos, newest, d->vq_pkts.count, d->aq_pkts.count, d->queued_bytes / 1e6, d->kbps, (double)d->ring_count / d->rate, d->vq_count);
+    pthread_mutex_unlock(&d->lock);
+}
+
+// Whether the reader should read more: until both streams are read `ahead` seconds past the playing
+// position, within MAX_QUEUED_BYTES (under lock)
+static bool want_more(VDec *d) {
+    if (d->read_done || d->queued_bytes >= MAX_QUEUED_BYTES) return false;
+    double ahead = d->network ? AHEAD_NET : AHEAD_FILE;
+    double pos = d->actx ? d->ring_end - (double)d->ring_count / d->rate : d->last_vpts;
+    if (!isfinite(pos) || pos < d->seek_to) pos = d->seek_to;
+    if (d->actx && !(d->newest_a >= pos + ahead)) return true;
+    return !(d->newest_v >= pos + ahead);
+}
+
+// Waits up to `seconds` for a seek or quit (a pause before trying again)
+static void nap(VDec *d, double seconds) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    double until = ts.tv_sec + ts.tv_nsec / 1e9 + seconds;
+    ts.tv_sec = (time_t)until;
+    ts.tv_nsec = (long)((until - ts.tv_sec) * 1e9);
+    pthread_mutex_lock(&d->lock);
+    while (!d->quit && !d->seek_req && pthread_cond_timedwait(&d->wake, &d->lock, &ts) == 0) {}
+    pthread_mutex_unlock(&d->lock);
+}
+
+static bool http_refused(int err) {   // the link is not valid (any more): only a new one helps
+    return err == AVERROR_HTTP_BAD_REQUEST || err == AVERROR_HTTP_UNAUTHORIZED || err == AVERROR_HTTP_FORBIDDEN ||
+           err == AVERROR_HTTP_NOT_FOUND || err == AVERROR_HTTP_OTHER_4XX;
+}
+
+static void *read_main(void *arg) {
+    VDec *d = arg;
+    AVPacket *pkt = av_packet_alloc();
+    int failures = 0;            // failed reads in a row (network)
+    bool resumed = false;        // the last failure was answered with a plain seek: next time reopen
+    double rate_t = mono_s(), trace_t = rate_t;
+    long long rate_bytes = 0;
+    d->last_dts[0] = d->last_dts[1] = INT64_MIN;
+    for (;;) {
+        pthread_mutex_lock(&d->lock);
+        for (;;) {
+            if (d->quit || d->seek_req) break;
+            d->read_idle = !want_more(d) && !d->read_done;
+            if (!d->read_idle && !d->read_done) break;
+            pthread_cond_wait(&d->wake, &d->lock);
+        }
+        d->read_idle = false;
         if (d->quit) {
             pthread_mutex_unlock(&d->lock);
             break;
@@ -223,75 +475,128 @@ static void *decode_main(void *arg) {
         if (d->seek_req) {
             double t = d->seek_to;
             d->seek_req = false;
+            atomic_store(&d->kick, false);
             pthread_mutex_unlock(&d->lock);
-            drop_pending(d);
-            read_eof = false;
-            int64_t ts = (int64_t)((t + d->start) * AV_TIME_BASE);
-            avformat_seek_file(d->fmt, -1, INT64_MIN, ts, ts, 0);   // nearest keyframe at or before ts
-            avcodec_flush_buffers(d->vctx);
-            if (d->actx) avcodec_flush_buffers(d->actx);
-            if (d->swr) swr_init(d->swr);   // drop resampler history
+            d->last_dts[0] = d->last_dts[1] = INT64_MIN;
+            failures = 0;
+            resumed = false;
+            d->stalled = false;
+            seek_input(d, t);   // if the input was left stuck, the next read fails and is resumed
             continue;
         }
         unsigned serial = d->serial;
         pthread_mutex_unlock(&d->lock);
 
-        if (d->pend_count > 0 && vspace) {   // decoded frames are needed soonest
-            AVPacket *p = d->pending[d->pend_head];
-            d->pend_head = (d->pend_head + 1) % MAX_PENDING;
-            d->pend_count--;
-            decode_packet(d, d->vctx, p, frame, serial);
-            av_packet_free(&p);
-            continue;
-        }
-        if (read_eof) {   // everything decoded: drain the decoders
-            decode_packet(d, d->vctx, NULL, frame, serial);
-            if (d->actx) decode_packet(d, d->actx, NULL, frame, serial);
-            pthread_mutex_lock(&d->lock);
-            if (d->serial == serial) d->eof = true;
-            pthread_mutex_unlock(&d->lock);
-            continue;
-        }
+        d->reading = true;
+        d->io_pos = d->fmt->pb ? d->fmt->pb->pos : -1;
+        d->io_moved = mono_s();
         int r = av_read_frame(d->fmt, pkt);
+        d->reading = false;
+
+        double t = mono_s();
+        if (debug_video() && t - trace_t >= 2) {
+            trace(d, "reading");
+            trace_t = t;
+        }
+        if (t - rate_t >= 1) {
+            pthread_mutex_lock(&d->lock);
+            d->kbps = (d->bytes_read - rate_bytes) / 1000.0 / (t - rate_t);
+            rate_bytes = d->bytes_read;
+            pthread_mutex_unlock(&d->lock);
+            rate_t = t;
+        }
+
         if (r < 0) {
-            read_eof = true;
-            if (r != AVERROR_EOF && !atomic_load(&d->abort_io)) {   // not the end: the stream broke
+            if (atomic_load(&d->abort_io)) continue;   // closing
+            pthread_mutex_lock(&d->lock);
+            bool seeking = d->seek_req || d->serial != serial;
+            pthread_mutex_unlock(&d->lock);
+            if (seeking) continue;   // the seek kicked the read out
+            // the end, unless the input ends long before its duration (a connection closed early)
+            double newest = resume_point(d);
+            pthread_mutex_lock(&d->lock);
+            double furthest = fmax(d->newest_v, d->newest_a);
+            pthread_mutex_unlock(&d->lock);
+            bool early = r == AVERROR_EOF && d->network && d->duration > 0 && furthest < d->duration - 3;
+            if (r == AVERROR_EOF && !early) {
                 pthread_mutex_lock(&d->lock);
-                d->read_error = true;
+                d->read_done = true;
+                pthread_cond_broadcast(&d->wake);
                 pthread_mutex_unlock(&d->lock);
+                continue;
             }
+            bool stall = d->stalled;
+            d->stalled = false;
+            if (!d->network || http_refused(r) || ++failures > MAX_FAILURES) {   // broken: someone else must fix it
+                if (debug_video()) fprintf(stderr, "vdec: the input failed (%s)\n", av_err2str(r));
+                pthread_mutex_lock(&d->lock);
+                d->read_error = d->read_done = true;
+                pthread_cond_broadcast(&d->wake);
+                pthread_mutex_unlock(&d->lock);
+                continue;
+            }
+            if (failures > 1) nap(d, failures - 1);   // a server that keeps failing gets a moment
+            pthread_mutex_lock(&d->lock);
+            if (stall) d->stalls++;
+            d->reopens++;
+            pthread_mutex_unlock(&d->lock);
+            // A connection that stopped sending gets a new input at once (a seek can land inside what
+            // FFmpeg has buffered and keep reading the dead connection). After an error, first a plain
+            // seek, which makes a new HTTP request; if reading fails again, a new input.
+            bool ok = true;
+            int why = 0;
+            if (!resumed && !stall) seek_input(d, newest);
+            else ok = reopen_input(d, newest, &why);
+            resumed = (!resumed && !stall) || !ok;
+            if (!ok && http_refused(why)) {   // the server refuses the link (expired): it needs a new one
+                if (debug_video()) fprintf(stderr, "vdec: the link is refused (%s)\n", av_err2str(why));
+                pthread_mutex_lock(&d->lock);
+                d->read_error = d->read_done = true;
+                pthread_cond_broadcast(&d->wake);
+                pthread_mutex_unlock(&d->lock);
+                continue;
+            }
+            if (debug_video())
+                fprintf(stderr, "vdec: %s (%s); %s at %.1f\n", stall ? "the connection stopped sending" : "a read failed", av_err2str(r),
+                        !ok ? "could not reopen" : resumed ? "reading again" : "reopened", newest);
             continue;
         }
-        if (pkt->stream_index == d->vidx) {
-            AVPacket *p = av_packet_alloc();
-            if (p) {
-                av_packet_move_ref(p, pkt);
-                d->pending[(d->pend_head + d->pend_count) % MAX_PENDING] = p;
-                d->pend_count++;
-            }
-        } else if (pkt->stream_index == d->aidx) {
-            decode_packet(d, d->actx, pkt, frame, serial);
+
+        int k = pkt->stream_index == d->vidx ? 0 : pkt->stream_index == d->aidx ? 1 : -1;
+        // after a resume, the packets already queued come again: skip them
+        if (k < 0 || (pkt->dts != AV_NOPTS_VALUE && pkt->dts <= d->last_dts[k])) {
+            av_packet_unref(pkt);
+            continue;
         }
-        av_packet_unref(pkt);
+        failures = 0;
+        resumed = false;
+        if (pkt->dts != AV_NOPTS_VALUE) d->last_dts[k] = pkt->dts;
+        double pts = ts_seconds(d, pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts, k ? d->atb : d->vtb);
+        AVPacket *p = av_packet_alloc();
+        if (!p) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        av_packet_move_ref(p, pkt);
+        pthread_mutex_lock(&d->lock);
+        if (d->serial == serial && !d->seek_req && pq_push(k ? &d->aq_pkts : &d->vq_pkts, p)) {
+            d->queued_bytes += p->size;
+            d->bytes_read += p->size;
+            if (!isnan(pts)) {
+                double *newest = k ? &d->newest_a : &d->newest_v;
+                if (!(*newest >= pts)) *newest = pts;
+            }
+            pthread_cond_broadcast(&d->wake);
+            p = NULL;
+        }
+        pthread_mutex_unlock(&d->lock);
+        if (p) av_packet_free(&p);   // read before a seek: not wanted
     }
-    drop_pending(d);
-    av_frame_free(&frame);
     av_packet_free(&pkt);
     return NULL;
 }
 
 /* ---------------------------------------------------------------- public API */
-
-// FFmpeg polls this during blocking I/O: non-zero aborts the read
-static int interrupt_cb(void *arg) {
-    VDec *d = arg;
-    return atomic_load(&d->abort_io) || (d->cancel && atomic_load(d->cancel));
-}
-
-static bool is_url(const char *path) {
-    const char *p = strstr(path, "://");
-    return p && strncmp(path, "file://", 7) != 0;
-}
 
 VDec *vdec_open(const char *path, int audio_rate, char *err, int errlen) { return vdec_open_cancellable(path, audio_rate, NULL, err, errlen); }
 
@@ -302,25 +607,18 @@ VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool 
     d->vidx = d->aidx = -1;
     d->rate = audio_rate > 0 ? audio_rate : 48000;
     d->speed = d->st_speed = 1;
+    d->newest_v = d->newest_a = -INFINITY;
     pthread_mutex_init(&d->lock, NULL);
     pthread_cond_init(&d->wake, NULL);
     const char *why = NULL;
 
     d->cancel = cancel;
     d->network = is_url(path);
-    d->fmt = avformat_alloc_context();
-    if (!d->fmt) { why = "out of memory"; goto fail; }
-    d->fmt->interrupt_callback = (AVIOInterruptCB){ interrupt_cb, d };
-    AVDictionary *opts = NULL;
-    if (d->network) {
-        av_dict_set(&opts, "reconnect", "1", 0);             // resume after a dropped connection
-        av_dict_set(&opts, "reconnect_on_network_error", "1", 0);
-        av_dict_set(&opts, "reconnect_delay_max", "4", 0);
-        av_dict_set(&opts, "rw_timeout", "20000000", 0);     // µs without data before a read fails
-    }
-    int r = avformat_open_input(&d->fmt, path, NULL, &opts);
-    av_dict_free(&opts);
-    if (r < 0) {
+    d->url = strdup(path);
+    if (!d->url) { why = "out of memory"; goto fail; }
+    int r;
+    d->fmt = open_input(d, path, &r);
+    if (!d->fmt) {
         why = interrupt_cb(d) ? "cancelled" : (d->network ? "cannot connect to the stream" : "cannot open file");
         goto fail;
     }
@@ -365,8 +663,10 @@ VDec *vdec_open_cancellable(const char *path, int audio_rate, const atomic_bool 
 
     if (d->cancel && atomic_load(d->cancel)) { why = "cancelled"; goto fail; }
     d->cancel = NULL;   // the caller's flag only covers the open
-    if (pthread_create(&d->thread, NULL, decode_main, d) != 0) { why = "cannot start decoder thread"; goto fail; }
-    d->thread_started = true;
+    if (pthread_create(&d->reader, NULL, read_main, d) != 0) { why = "cannot start reader thread"; goto fail; }
+    d->reader_started = true;
+    if (pthread_create(&d->decoder, NULL, decode_main, d) != 0) { why = "cannot start decoder thread"; goto fail; }
+    d->decoder_started = true;
     return d;
 
 fail:
@@ -378,13 +678,16 @@ fail:
 void vdec_close(VDec *d) {
     if (!d) return;
     atomic_store(&d->abort_io, true);   // a network read in progress returns now
-    if (d->thread_started) {
-        pthread_mutex_lock(&d->lock);
-        d->quit = true;
-        pthread_cond_broadcast(&d->wake);
-        pthread_mutex_unlock(&d->lock);
-        pthread_join(d->thread, NULL);
-    }
+    pthread_mutex_lock(&d->lock);
+    d->quit = true;
+    pthread_cond_broadcast(&d->wake);
+    pthread_mutex_unlock(&d->lock);
+    if (d->reader_started) pthread_join(d->reader, NULL);
+    if (d->decoder_started) pthread_join(d->decoder, NULL);
+    pq_clear(&d->vq_pkts);
+    pq_clear(&d->aq_pkts);
+    free(d->vq_pkts.pkt);
+    free(d->aq_pkts.pkt);
     avcodec_free_context(&d->vctx);
     avcodec_free_context(&d->actx);
     avformat_close_input(&d->fmt);
@@ -396,10 +699,13 @@ void vdec_close(VDec *d) {
     avfilter_graph_free(&d->graph);
     av_frame_free(&d->st_frame);
     free(d->st_buf);
+    free(d->url);
     pthread_cond_destroy(&d->wake);
     pthread_mutex_destroy(&d->lock);
     free(d);
 }
+
+const char *vdec_url(const VDec *d) { return d->url; }
 
 int vdec_width(const VDec *d) { return d->w; }
 int vdec_height(const VDec *d) { return d->h; }
@@ -424,6 +730,7 @@ bool vdec_take_frame(VDec *d, double clock, bool force, unsigned char *rgba, dou
         // the slot stays untouched until we unlock: the decoder only reserves slots under the lock
         memcpy(rgba, d->frames[take], (size_t)d->w * d->h * 4);
         *pts = d->fpts[take];
+        d->last_vpts = *pts;
         pthread_cond_broadcast(&d->wake);
     }
     pthread_mutex_unlock(&d->lock);
@@ -586,7 +893,14 @@ void vdec_seek(VDec *d, double t) {
     d->seek_req = true;
     d->seek_to = t;
     d->drop_before = t;
+    d->last_vpts = t;
     d->vq_count = 0;
+    pq_clear(&d->vq_pkts);   // the reader starts again from t
+    pq_clear(&d->aq_pkts);
+    d->queued_bytes = 0;
+    d->newest_v = d->newest_a = -INFINITY;
+    d->read_done = false;
+    if (d->network) atomic_store(&d->kick, true);   // a read waiting for the network gives way
     d->ring_count = 0;
     d->ring_end = t;
     d->stretch_reset = true;
@@ -610,6 +924,49 @@ bool vdec_starved(VDec *d) {
     bool dry = (!d->eof || d->read_error) && d->vq_count == 0 && (!d->actx || d->ring_count == 0);
     pthread_mutex_unlock(&d->lock);
     return dry;
+}
+
+// (under lock) Media time up to which packets are read: the stream that sets the playing position
+static double buffered_until(VDec *d) {
+    if (d->read_done && !d->read_error) return INFINITY;
+    return d->actx ? d->newest_a : d->newest_v;
+}
+
+bool vdec_wait_for_data(VDec *d, double clock, bool waiting) {
+    if (!d->network) return false;
+    pthread_mutex_lock(&d->lock);
+    // dry: the clock has nothing to follow (audio leads; a silent video goes by its frames)
+    bool more = !d->read_done || d->vq_pkts.count || d->aq_pkts.count;
+    bool dry = more && (d->actx ? d->ring_count == 0 : d->vq_count == 0);
+    // ready: a few seconds are buffered, or no more will come (the end, a failure, full queues)
+    bool ready = !more || d->read_idle || buffered_until(d) >= clock + RESUME_AHEAD;
+    pthread_mutex_unlock(&d->lock);
+    return waiting ? !ready : dry;
+}
+
+double vdec_wait_progress(VDec *d, double clock) {
+    pthread_mutex_lock(&d->lock);
+    double ahead = buffered_until(d) - clock;
+    pthread_mutex_unlock(&d->lock);
+    return ahead >= RESUME_AHEAD ? 1 : ahead <= 0 ? 0 : ahead / RESUME_AHEAD;
+}
+
+double vdec_buffered_until(VDec *d) {
+    pthread_mutex_lock(&d->lock);
+    double t = buffered_until(d);
+    pthread_mutex_unlock(&d->lock);
+    return t;
+}
+
+void vdec_stats(VDec *d, VDecStats *out) {
+    pthread_mutex_lock(&d->lock);
+    double pos = d->actx ? d->ring_end - (double)d->ring_count / d->rate : d->last_vpts;
+    double until = buffered_until(d);
+    out->ahead = isinf(until) ? (d->duration > pos ? d->duration - pos : 0) : fmax(0, until - pos);
+    out->kbps = d->kbps;
+    out->stalls = d->stalls;
+    out->reopens = d->reopens;
+    pthread_mutex_unlock(&d->lock);
 }
 
 bool vdec_failed(VDec *d) {

@@ -26,7 +26,11 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   recording streams into a player tab without being downloaded and resumes where you left it; the
   tab opens at once with a loader while Webex is asked for the link (closing it stops the opening;
   if the recording cannot be played, the tab says why and offers to try again), and an expired
-  Webex link is renewed on its own. The **Materials** tab lists the files and links the
+  Webex link is renewed on its own. The player reads up to a minute and a half ahead (the lighter
+  part of the seek bar), so slow patches of network go unnoticed; when it does run dry it pauses
+  once ("Buffering N%") until a few seconds are in, instead of stuttering, and a connection that
+  stops sending is reopened by itself after 6 s, without seeking by hand (`ELECTRA_DEBUG_VIDEO=1`
+  traces the network on stderr). The **Materials** tab lists the files and links the
   teachers put on the course page (by section and folder): a file downloads with your WeBeep session
   into `~/Documents/eLecTra/<course>/` (`ELECTRA_MATERIALS_DIR` to change it) and opens (PDFs in a
   tab); "Download all" fetches the rest, and "Use as slides" makes the course folder the slides
@@ -96,6 +100,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, `awake`, ...) |
 | `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
 | `click <label>`, `dblclick`, `press`/`release`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code (the video picture's halves are `picture left` / `picture right`) |
+| `open <file\|URL> [page\|time]` | a PDF or video in a tab; an `http(s)://` video streams (`active.buffering`, `active.buffered` seconds read ahead, `active.stops`, `active.stalls`, `active.reopens`) |
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `drag-link <text>` | drag across a visible link, selecting its text; `active.selection` is the selected text, `clipboard` what was copied (a `--script` run keeps copies inside the app) |
@@ -119,6 +124,8 @@ make test-tsan          # ...under ThreadSanitizer
 make test-gui           # end-to-end: tests/gui_smoke.ectl against generated fixtures (needs a display)
 make test-gui-asan      # end-to-end with a sanitized build of the whole app
 make test-gui-tsan
+make test-stream        # streaming in real time through network faults (tests/slow_http.py), ~1 min
+make test-stream-tsan   # ...under ThreadSanitizer
 ```
 
 The GUI tests run in `build/fixtures` with their own config dir, and leave screenshots there.

@@ -1311,7 +1311,14 @@ static void draw_video(Rectangle view, Tab *tab) {
         Vector2 c = { view.x + view.width / 2, view.y + (view.height - CONTROLS_H) / 2 };
         ui_circle(c, 30, (Color){ 0, 0, 0, 120 });
         ui_spinner(c, 18, WHITE);
-        if (reconnecting) ui_text_in(F.small, "Reconnecting...", (Rectangle){ c.x - 100, c.y + 36, 200, 20 }, 1, WHITE);
+        char what[48] = "";
+        if (reconnecting) snprintf(what, sizeof(what), "Reconnecting...");
+        else if (video_buffering(v)) snprintf(what, sizeof(what), "Buffering %d%%", (int)(video_buffer_progress(v) * 100));
+        if (what[0]) {
+            Rectangle label = { c.x - 70, c.y + 38, 140, 22 };
+            ui_rounded(label, 0.5f, (Color){ 0, 0, 0, 120 });
+            ui_text_in(F.small, what, label, 1, WHITE);
+        }
     }
 
     Rectangle pic = { view.x, view.y, view.width, view.height - CONTROLS_H };
@@ -1378,6 +1385,11 @@ static void draw_video(Rectangle view, Tab *tab) {
         Rectangle tr = { track.x, track.y - grow / 2, track.width, track.height + grow };
         ui_rounded(tr, 1.0f, (Color){ 255, 255, 255, 60 });
         float frac = (float)fmin(1, t / dur);
+        if (courses_is_stream(video_path(v)) || strstr(video_path(v), "://")) {   // what is read ahead of the playhead
+            double until = video_buffered_until(v);
+            float bfrac = isinf(until) ? 1 : (float)fmax(frac, fmin(1, until / dur));
+            if (bfrac > frac) ui_rounded((Rectangle){ tr.x, tr.y, tr.width * bfrac, tr.height }, 1.0f, (Color){ 255, 255, 255, 70 });
+        }
         ui_rounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, T.accent);
         if (hover || A.scrubbing) ui_circle((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
     }

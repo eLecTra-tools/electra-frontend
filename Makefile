@@ -10,6 +10,8 @@
 #   make test-asan       the same under AddressSanitizer + UndefinedBehaviorSanitizer
 #   make test-tsan       the same under ThreadSanitizer
 #   make test-all        all of the above
+#   make test-stream     streaming through network faults (hangs, slow patches, expired links), ~1 min
+#   make test-stream-tsan  the same under ThreadSanitizer
 #   make test-gui        scripted end-to-end run of the real app (needs a display)
 #   make test-gui-asan   the end-to-end run with an ASan+UBSan build of the app
 #   make test-gui-tsan   the end-to-end run with a TSan build of the app
@@ -114,12 +116,17 @@ VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings
 TEST_AHEAD  := build/test_video_ahead.mp4
+STREAM_SRC  := tests/test_stream.c src/vdec.c
+# a 40 s lecture at about 60 kB/s, its index first (as Webex serves recordings), for test-stream
+TEST_LECTURE := build/test_lecture.mp4
 
 define unit_tests
 build/test_core$(1): $(CORE_SRC) $(wildcard src/*.h) | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(CORE_SRC) $$(LDFLAGS)
 build/test_vdec$(1): $(VDEC_SRC) src/vdec.h | build
 	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(VDEC_SRC) $$(LDFLAGS) $$(FFLIBS)
+build/test_stream$(1): $(STREAM_SRC) src/vdec.h | build
+	$$(CC) $$(TEST_CFLAGS) $(2) -o $$@ $(STREAM_SRC) $$(LDFLAGS) $$(FFLIBS)
 endef
 $(eval $(call unit_tests,,))
 $(eval $(call unit_tests,_asan,$(SAN_asan)))
@@ -128,6 +135,11 @@ $(eval $(call unit_tests,_tsan,$(SAN_tsan)))
 $(TEST_VIDEO): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \
 	    -t 4 -c:v libx264 -g 25 -pix_fmt yuv420p -c:a aac -shortest $@
+
+$(TEST_LECTURE): | build
+	ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+	    -t 40 -c:v libx264 -b:v 400k -maxrate 500k -bufsize 1000k -g 50 -pix_fmt yuv420p -c:a aac -b:a 64k \
+	    -movflags +faststart -shortest $@
 
 $(TEST_AHEAD): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=32000 \
@@ -144,6 +156,12 @@ test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
 test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
 	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
 	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
+
+test-stream: build/test_stream $(TEST_LECTURE)
+	tests/stream_tests.sh ./build/test_stream $(TEST_LECTURE)
+
+test-stream-tsan: build/test_stream_tsan $(TEST_LECTURE)
+	$(SAN_ENV) tests/stream_tests.sh ./build/test_stream_tsan $(TEST_LECTURE)
 
 test-all: test test-asan test-tsan
 
@@ -175,6 +193,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app install-app test test-asan test-tsan test-all test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

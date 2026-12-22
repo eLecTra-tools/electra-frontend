@@ -21,6 +21,7 @@ struct Video {
     double speed;            // playback rate (the audio keeps its pitch)
     bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
     bool buffering;          // a stream ran dry: the clock waits for data
+    int stops;               // times it did
     bool has_frame;
     unsigned frame_seq;      // frames shown so far (the region's levels follow them)
     unsigned levels_seq;     // the frame the levels were measured on
@@ -28,6 +29,7 @@ struct Video {
     float lo, hi;            // the region's levels (0..1): what "Enhance" stretches to black and white
     // ---- shared with the audio callback, protected by audio_lock
     bool playing;
+    bool waiting;            // a stream waits for data: the sound stops too, keeping its place
     float volume;
 };
 
@@ -41,7 +43,7 @@ static void audio_callback(void *buffer, unsigned int frames) {
     int got = 0;
     float vol = 1;
     pthread_mutex_lock(&audio_lock);
-    if (audio_owner && audio_owner->playing) {
+    if (audio_owner && audio_owner->playing && !audio_owner->waiting) {
         got = vdec_read_audio(audio_owner->dec, out, (int)frames);
         vol = audio_owner->volume;
     }
@@ -144,8 +146,16 @@ void video_update(Video *v) {
     pthread_mutex_unlock(&audio_lock);
 
     // The clock runs on wall time and follows the audio device, so a starved
-    // audio buffer can never freeze video presentation.
-    v->buffering = playing && !v->need_frame && vdec_starved(v->dec);
+    // audio buffer can never freeze video presentation. A stream that runs dry waits until a few
+    // seconds are buffered (one pause, not a stutter), sound and picture together.
+    bool was = v->buffering;
+    v->buffering = playing && !v->need_frame && vdec_wait_for_data(v->dec, v->clock, v->buffering);
+    if (v->buffering && !was) v->stops++;
+    if (v->buffering != was) {
+        pthread_mutex_lock(&audio_lock);
+        v->waiting = v->buffering;
+        pthread_mutex_unlock(&audio_lock);
+    }
     if (playing && !v->need_frame && !v->buffering) {
         v->clock += dt * v->speed;
         double ac;
@@ -339,6 +349,13 @@ double video_time(const Video *v) { return v->clock; }
 double video_duration(const Video *v) { return v->duration; }
 bool video_seeking(const Video *v) { return v->need_frame; }
 bool video_buffering(const Video *v) { return v->buffering; }
+double video_buffer_progress(const Video *v) { return vdec_wait_progress(v->dec, v->clock); }
+double video_buffered_until(const Video *v) { return vdec_buffered_until(v->dec); }
+void video_stats(const Video *v, VDecStats *out, int *stops) {
+    vdec_stats(v->dec, out);
+    *stops = v->stops;
+}
+const char *video_url(const Video *v) { return vdec_url(v->dec); }
 bool video_failed(const Video *v) { return vdec_failed(v->dec); }
 bool video_has_audio(const Video *v) { return vdec_has_audio(v->dec); }
 

@@ -210,4 +210,7 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   `$TMPDIR/eLecTra-<uid>` (`courses_temp_dir`, `getuid`) and are removed at quit with `nftw`;
   Windows needs `GetTempPath`, no uid, and a recursive delete without `nftw`.
 - Streams are plain HTTPS MP4 opened by FFmpeg (`vdec_open_cancellable`: reconnect options, a
-  20 s read timeout, an interrupt callback for closing), so they work wherever FFmpeg has TLS.
+  15 s read timeout, an interrupt callback for closing and for the reader's stall watch), so they
+  work wherever FFmpeg has TLS. The decoder's reader and decoder threads and its timed waits use
+  pthreads (`pthread_cond_timedwait` with `CLOCK_REALTIME`). `tests/stream_tests.sh` needs bash,
+  python3 and ffprobe.
