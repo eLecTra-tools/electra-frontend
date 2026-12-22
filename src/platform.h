@@ -62,4 +62,10 @@ int plat_awake_level(void);   // what is held now (AWAKE_NONE where unsupported)
 // Moves a file to the Trash (it can be put back from there). On failure err says why.
 bool plat_trash(const char *path, char *err, int errlen);
 
+// Files the system asks the app to open (Finder's Open With, a file dropped on the Dock icon). Call
+// plat_accept_opened_files before the window is created, so files given at launch are caught too,
+// then take them one at a time every frame. No-op where unsupported.
+void plat_accept_opened_files(void);
+bool plat_take_opened_file(char *out, int outlen);
+
 #endif

@@ -68,8 +68,15 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 brew install raylib mupdf ffmpeg
 make && ./electra-gui [file.pdf | video | folder]
 make install            # symlink into ~/.local/bin
+make app                # build/eLecTra.app (macOS); make install-app copies it into ~/Applications
 ./electra-gui --export-icon icon.png   # the app icon at 1024 px, for packaging
 ```
+
+The app bundle (`make app`, `BUNDLE_ID=...` to change `org.electra.gui`) is ad-hoc signed and uses the
+Homebrew libraries where they are installed, so it runs on a Mac that has them. It opens PDFs, videos and
+folders from Finder (*Open With*, or dropped on its Dock icon), and runs `electra` through your login shell
+like the bare binary. WebKit keeps the bundle's browser data apart from the bare binary's, so the first
+start of the app may ask you to sign in to Polimi again.
 
 ## Scripting
 

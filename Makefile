@@ -2,6 +2,8 @@
 #   make                 build ./electra-gui
 #   make run             build and launch
 #   make install         symlink electra-gui into ~/.local/bin
+#   make app             build/eLecTra.app (macOS), ad-hoc signed
+#   make install-app     ...and copy it into ~/Applications
 #
 # Tests
 #   make test            headless unit tests (links, runner, script language, video decoder)
@@ -58,6 +60,37 @@ run: $(TARGET)
 install: $(TARGET)
 	mkdir -p $(HOME)/.local/bin
 	ln -sfn $(CURDIR)/$(TARGET) $(HOME)/.local/bin/$(TARGET)
+
+# ---------------------------------------------------------------- macOS app bundle
+# The bundle links Homebrew's raylib, MuPDF and FFmpeg where they are installed (it runs on a Mac
+# that has them), and finds electra through the user's login shell, as the bare binary does.
+# Every file is written over in place, so a rebuild needs no cleaning.
+
+APP       := build/eLecTra.app
+BUNDLE_ID ?= org.electra.gui
+VERSION   ?= $(shell git log -1 --format=%cd --date=format:%Y.%m.%d 2>/dev/null || echo 1.0)
+ICONSET   := build/eLecTra.iconset
+
+app: $(TARGET) packaging/Info.plist
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(ICONSET)
+	cp $(TARGET) $(APP)/Contents/MacOS/
+	sed -e 's/@BUNDLE_ID@/$(BUNDLE_ID)/' -e 's/@VERSION@/$(VERSION)/' \
+	    -e "s/@MIN_MACOS@/$$(otool -l $(TARGET) | awk '/minos/ { print $$2; exit }')/" packaging/Info.plist > $(APP)/Contents/Info.plist
+	plutil -lint -s $(APP)/Contents/Info.plist
+	./$(TARGET) --export-icon build/icon_1024.png
+	for s in 16 32 128 256 512; do \
+	    sips -z $$s $$s build/icon_1024.png --out $(ICONSET)/icon_$${s}x$${s}.png >/dev/null; \
+	    sips -z $$((s * 2)) $$((s * 2)) build/icon_1024.png --out $(ICONSET)/icon_$${s}x$${s}@2x.png >/dev/null; \
+	done
+	iconutil -c icns -o $(APP)/Contents/Resources/eLecTra.icns $(ICONSET)
+	codesign --force --sign - $(APP)
+	@echo "built $(APP)"
+
+# ditto copies the bundle over an older one
+install-app: app
+	mkdir -p $(HOME)/Applications
+	ditto $(APP) $(HOME)/Applications/eLecTra.app
+	@echo "installed $(HOME)/Applications/eLecTra.app"
 
 # ---------------------------------------------------------------- sanitizer builds of the app
 
@@ -142,6 +175,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install test test-asan test-tsan test-all test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app install-app test test-asan test-tsan test-all test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

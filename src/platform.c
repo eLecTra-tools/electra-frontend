@@ -177,6 +177,35 @@ void plat_keep_awake(int level) {
 
 int plat_awake_level(void) { return awake_level; }
 
+// GLFW's application delegate gets an application:openURLs: method: AppKit hands it the files of
+// "open" Apple events (Finder, the Dock, `open -a`). Paths wait in a small queue for the main loop.
+#define MAX_OPENED 16
+static char opened[MAX_OPENED][2048];
+static int nopened;
+
+static void open_urls(id self, SEL cmd, id app, id urls) {
+    (void)self; (void)cmd; (void)app;
+    unsigned long n = MSG(unsigned long, urls, "count");
+    for (unsigned long i = 0; i < n && nopened < MAX_OPENED; i++) {
+        id url = ((id (*)(id, SEL, unsigned long))objc_msgSend)(urls, sel_registerName("objectAtIndex:"), i);
+        if (!MSG(BOOL, url, "isFileURL")) continue;
+        const char *p = MSG(const char *, MSG(id, url, "path"), "UTF8String");
+        if (p && p[0]) snprintf(opened[nopened++], sizeof(opened[0]), "%s", p);
+    }
+}
+
+void plat_accept_opened_files(void) {
+    Class c = objc_getClass("GLFWApplicationDelegate");
+    if (c) class_addMethod(c, sel_registerName("application:openURLs:"), (IMP)open_urls, "v@:@@");
+}
+
+bool plat_take_opened_file(char *out, int outlen) {
+    if (!nopened) return false;
+    snprintf(out, outlen, "%s", opened[0]);
+    memmove(opened[0], opened[1], sizeof(opened[0]) * (--nopened));
+    return true;
+}
+
 bool plat_trash(const char *path, char *err, int errlen) {
     id fm = MSG(id, (id)objc_getClass("NSFileManager"), "defaultManager");
     id url = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), nsstring(path));
@@ -202,6 +231,8 @@ double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClic
 // TODO: SetThreadExecutionState on Windows; org.freedesktop.ScreenSaver.Inhibit (D-Bus) on Linux
 void plat_keep_awake(int level) { (void)level; }
 int plat_awake_level(void) { return AWAKE_NONE; }
+void plat_accept_opened_files(void) {}
+bool plat_take_opened_file(char *out, int outlen) { (void)out; (void)outlen; return false; }
 // TODO: `gio trash` (or the XDG trash spec) on Linux; SHFileOperation with FOF_ALLOWUNDO on Windows
 bool plat_trash(const char *path, char *err, int errlen) {
     (void)path;

@@ -20,6 +20,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Prompt window move/resize, redraw while resizing | ✅ | ⚠️ | ❌ |
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
+| App bundle / desktop integration | ✅ `.app` | ❌ | ❌ |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
 | No idle sleep while playing / working | ✅ | ❌ | ❌ |
 | Move to Trash (deleting a downloaded recording) | ✅ | ❌ | ❌ |
@@ -101,7 +102,7 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 
 ### App icon — `src/ui.c` (`ui_app_icon`), `src/platform.c` (`plat_set_app_icon`)
 - The icon is drawn at startup (the sidebar logo). macOS: `-[NSApplication setApplicationIconImage:]`
-  (Dock and app switcher; only while running, there is no `.app` bundle or `.icns` yet).
+  (Dock and app switcher, while running); the `.app` bundle's `.icns` is made from it by `make app`.
   Elsewhere: raylib's `SetWindowIcon`, untested; Wayland ignores window icons and needs a `.desktop`
   file. `electra-gui --export-icon icon.png` writes the 1024 px source for packaging.
 
@@ -124,6 +125,17 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   `-[NSFileManager trashItemAtURL:resultingItemURL:error:]` through the Objective-C runtime.
 - Elsewhere: not supported (the app says so and keeps the file). Linux needs `gio trash` or the
   freedesktop.org Trash spec; Windows `SHFileOperationW` with `FOF_ALLOWUNDO` (or `IFileOperation`).
+
+### App bundle — `Makefile` (`app`, `install-app`), `packaging/Info.plist`, `src/platform.c`
+- macOS only: `build/eLecTra.app` with the binary, `Info.plist` (document types for PDFs, movies and
+  folders, `NSHighResolutionCapable`), an `.icns` from `--export-icon` (`sips`, `iconutil`), ad-hoc
+  signed. The Homebrew dylibs stay where they are (no `dylibbundler` into `Contents/Frameworks` yet),
+  so the bundle only runs where they are installed; sharing it would need that and a Developer ID.
+- Files from Finder and the Dock arrive as "open" Apple events: `plat_accept_opened_files` adds
+  `application:openURLs:` to GLFW's `GLFWApplicationDelegate` class before the window is created.
+  Linux needs a `.desktop` file (`Exec=electra-gui %F`, `MimeType=`); Windows file associations.
+- The job runner falls back to the login shell from `getpwuid` when `SHELL` is unset (apps started
+  from Finder have no shell environment of their own).
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through

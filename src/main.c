@@ -641,6 +641,13 @@ static void handle_dialog_result(void) {
 }
 
 static void handle_drops(void) {
+    // files the system asks us to open (Finder's Open With, the Dock icon): like files dropped on
+    // the library, not on the form's fields
+    char sys[PATH_LEN];
+    while (plat_take_opened_file(sys, sizeof(sys))) {
+        if (DirectoryExists(sys)) app_set_library(sys);
+        else if (is_video_file(sys) || ends_with_ci(sys, ".pdf")) app_open(sys, -1, -1, true);
+    }
     if (!IsFileDropped()) return;
     FilePathList files = LoadDroppedFiles();
     Vector2 m = inp_mouse();
@@ -1984,6 +1991,7 @@ int main(int argc, char **argv) {
             start_view = !strcmp(argv[i], "new") ? VIEW_NEW : !strcmp(argv[i], "courses") ? VIEW_COURSES
                        : !strcmp(argv[i], "settings") ? VIEW_SETTINGS : VIEW_LIBRARY;
         }
+        else if (!strncmp(argv[i], "-psn_", 5)) {}   // the process serial number older macOS gives apps started from Finder
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage();
             return 0;
@@ -2000,6 +2008,7 @@ int main(int argc, char **argv) {
 
     SetTraceLogLevel(getenv("ELECTRA_GUI_DEBUG") ? LOG_INFO : LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
+    plat_accept_opened_files();   // before the window: files given at launch come during its creation
     InitWindow(1320, 840, "eLecTra");
     SetWindowMinSize(980, 720);
     plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
