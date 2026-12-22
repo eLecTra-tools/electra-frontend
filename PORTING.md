@@ -21,6 +21,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
+| No idle sleep while playing / working | ✅ | ❌ | ❌ |
 | Courses (embedded browser for the Polimi sign-in) | ✅ WebKit | ❌ | ❌ |
 | Fonts | ✅ | ⚠️ | ❌ |
 | Threads (decoder, page renderers) | ✅ | ❔ | ❌ |
@@ -108,6 +109,15 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   (System Settings › Accessibility › Pointer Control); elsewhere it is a fixed 0.4 s. Windows has
   `GetDoubleClickTime()` (milliseconds); GTK desktops have `gtk-double-click-time`.
 
+### Keeping the computer awake — `src/platform.c` (`plat_keep_awake`), `src/main.c`
+- Each frame `app_frame` asks for a level: the display stays on while any video plays, the system
+  stays awake (display may sleep) while a transcription or a download runs. macOS: an IOKit power
+  assertion (`IOPMAssertionCreateWithName`, `PreventUserIdleDisplaySleep` / `PreventUserIdleSystemSleep`),
+  visible in `pmset -g assertions`; only a change of level reaches the OS.
+- Elsewhere: a no-op. Windows needs `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED /
+  ES_SYSTEM_REQUIRED)`; Linux `org.freedesktop.ScreenSaver.Inhibit` over D-Bus (or
+  `systemd-inhibit`, or the XDG portal's `Inhibit` in a sandbox).
+
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through
   `NSWindow` calls. Other platforms: no-op, so the default light or dark system title bar shows.
@@ -162,7 +172,8 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - The Courses view reads WeBeep, RecMan and Webex as the signed-in user, through a hidden browser
   that runs a script in each page and returns a string. On macOS it is a `WKWebView` with the
   default persistent `WKWebsiteDataStore` (cookies survive restarts; "Sign out" clears it), shown
-  in its own `NSWindow` only when it stops on a sign-in page (address contains `login`, `idp`,
+  in its own `NSWindow` (about 1100×860, wide enough for the pages' QR code; its frame is remembered
+  with `setFrameAutosaveName`) only when it stops on a sign-in page (address contains `login`, `idp`,
   `saml`, `idbroker`, ...). Its user agent ends in `Version/18.0 Safari/605.1.15`.
 - Linux and Windows: `web_none.c` reports it unsupported and the view says so. A port needs an
   embedded browser with persistent cookies and "run async JS in the page": WebKitGTK

@@ -9,6 +9,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
+  While a video plays the computer does not go to sleep or turn the screen off by itself (during a
+  transcription or downloads it stays awake too, but the screen may turn off).
   *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such
   as Webex's camera tile, and it plays enlarged beside the video (bicubic filtering), outlined on the
   original. The magnifier always picks a new region; while picking, the previous one (also from the
@@ -18,7 +20,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
   sharpens, so faint chalk stands out from the board; it cannot add detail the recording lacks.
 - **New transcription**: runs `electra` in the background with live per-video progress and the log.
 - **Courses** (Politecnico di Milano, macOS): sign in once with your Polimi account (SPID, CIE or Polimi
-  credentials, on the university's own page in a small window), then browse your WeBeep courses by
+  credentials, on the university's own page in a window wide enough to show its QR code; resize
+  or move it and it opens like that next time), then browse your WeBeep courses by
   academic year and each course's recordings (from RecMan and Webex links on the course page). A
   recording streams into a player tab without being downloaded and resumes where you left it; the
   tab opens at once with a loader while Webex is asked for the link (closing it stops the opening;
@@ -81,7 +84,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 
 | command | |
 |---|---|
-| `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, ...) |
+| `state`, `get <key>` | full state as JSON / one value (`active.page`, `active.time`, `active.tex_mb`, `job.state`, `tooltip`, `awake`, ...) |
 | `widgets [filter]` | every interactive widget of the last frame, with label, value and rectangle |
 | `click <label>`, `dblclick`, `press`/`release`, `move`, `drag`, `scroll`, `pinch`, `key`, `type` | synthetic input through the real UI code (the video picture's halves are `picture left` / `picture right`) |
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |

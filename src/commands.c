@@ -163,9 +163,15 @@ static void job_json(SB *sb) {
     sb_printf(sb, "],\"log_lines\":%d}", runner_line_count(r));
 }
 
+static const char *awake_name(void) {
+    int l = plat_awake_level();
+    return l == AWAKE_DISPLAY ? "display" : l == AWAKE_SYSTEM ? "system" : "none";
+}
+
 static void state_json(SB *sb) {
     sb_puts(sb, "{\"view\":");
     sb_json_str(sb, view_name());
+    sb_printf(sb, ",\"awake\":\"%s\"", awake_name());
     Vector2 pos = GetWindowPosition();
     sb_printf(sb, ",\"sidebar\":%s,\"window\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":", A.sidebar_open ? "true" : "false",
               (int)pos.x, (int)pos.y, GetScreenWidth(), GetScreenHeight());
@@ -234,6 +240,7 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
     if (!strcmp(key, "history")) return OUT("%d", A.nhist);
+    if (!strcmp(key, "awake")) return OUT("%s", awake_name());   // what keeps the computer from idle sleep
     if (!strcmp(key, "window.w")) return OUT("%d", GetScreenWidth());
     if (!strcmp(key, "window.h")) return OUT("%d", GetScreenHeight());
     if (!strcmp(key, "library.path")) return OUT("%s", A.library);

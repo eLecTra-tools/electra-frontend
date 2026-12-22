@@ -1895,10 +1895,17 @@ static void app_frame(bool live) {
     handle_drops();
     handle_shortcuts();
     poll_courses();
+    bool playing = false;
     for (int i = 0; i < A.ntabs; i++) {
-        if (A.tabs[i].kind == TAB_VIDEO) video_update(A.tabs[i].video);
-        else if (i != A.active) pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
+        if (A.tabs[i].kind == TAB_VIDEO) {
+            video_update(A.tabs[i].video);
+            playing = playing || video_playing(A.tabs[i].video);
+        } else if (A.tabs[i].kind == TAB_PDF && i != A.active) {
+            pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
+        }
     }
+    // no idle sleep while a lecture plays (screen on), nor during a transcription or downloads
+    plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() ? AWAKE_SYSTEM : AWAKE_NONE);
 
     // sidebar slide animation
     float target = A.sidebar_open ? SIDEBAR_W : 0;
@@ -2045,6 +2052,7 @@ int main(int argc, char **argv) {
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
     app_save_settings();
     while (A.ntabs) app_close_tab(A.ntabs - 1);   // also saves the streams' positions
+    plat_keep_awake(AWAKE_NONE);
     courses_shutdown();
     runner_free(&A.run);
     control_shutdown();

@@ -86,6 +86,8 @@ link "Play recording"
 idle 15
 expect active.kind == video
 expect active.playing == true
+# no idle sleep while a lecture plays; none held once it is paused
+expect awake == display
 expect active.time >= 2.9
 wait 1500
 expect active.time >= 4
@@ -94,6 +96,7 @@ pause
 seek 7
 expect active.time >= 6.9
 expect active.playing == false
+expect awake == none
 key space
 expect active.playing == true
 pause

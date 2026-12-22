@@ -7,6 +7,7 @@
 #include <string.h>
 
 #ifdef __APPLE__
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <time.h>
@@ -158,6 +159,23 @@ double plat_double_click_interval(void) {
     double t = fn((id)objc_getClass("NSEvent"), sel_registerName("doubleClickInterval"));
     return t > 0.1 && t < 5 ? t : 0.5;
 }
+
+// A power assertion, as `pmset -g assertions` lists it under the app's name
+static IOPMAssertionID awake_id;
+static int awake_level;
+
+void plat_keep_awake(int level) {
+    if (level == awake_level) return;
+    if (awake_level != AWAKE_NONE) IOPMAssertionRelease(awake_id);
+    awake_level = AWAKE_NONE;
+    if (level == AWAKE_NONE) return;
+    CFStringRef type = level == AWAKE_DISPLAY ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep;
+    CFStringRef why = level == AWAKE_DISPLAY ? CFSTR("eLecTra is playing a lecture recording")
+                                             : CFSTR("eLecTra is transcribing or downloading");
+    if (IOPMAssertionCreateWithName(type, kIOPMAssertionLevelOn, why, &awake_id) == kIOReturnSuccess) awake_level = level;
+}
+
+int plat_awake_level(void) { return awake_level; }
 #else
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
@@ -168,6 +186,9 @@ void plat_wait_events(double seconds, float content_w, float content_h) { WaitTi
 void plat_on_live_resize(void *native_window, void (*draw)(void)) {}
 void plat_set_app_icon(Image img) { SetWindowIcon(img); }
 double plat_double_click_interval(void) { return 0.4; }   // TODO: GetDoubleClickTime() on Windows, the GTK setting on Linux
+// TODO: SetThreadExecutionState on Windows; org.freedesktop.ScreenSaver.Inhibit (D-Bus) on Linux
+void plat_keep_awake(int level) { (void)level; }
+int plat_awake_level(void) { return AWAKE_NONE; }
 #endif
 
 #ifdef _WIN32
