@@ -240,6 +240,11 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
     if (!strcmp(key, "history")) return OUT("%d", A.nhist);
+    if (!strncmp(key, "widget.", 7)) {   // the value of the last frame's widget with this label, "" if none
+        for (int i = 0; i < ui_widget_count(); i++)
+            if (!strcmp(ui_widget(i)->label, key + 7)) return OUT("%s", ui_widget(i)->value);
+        return OUT("%s", "");
+    }
     if (!strcmp(key, "find.open")) return OUT("%s", A.find_open ? "true" : "false");
     if (!strncmp(key, "find.", 5)) {   // the search of the active PDF: count, current (1-based), done
         Tab *ft = app_active_tab();

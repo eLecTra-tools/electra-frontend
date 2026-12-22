@@ -1,6 +1,7 @@
 // video.c - Video playback on top of vdec: raylib texture, audio output and A/V clock
 #include "video.h"
 #include "vdec.h"
+#include "vthumb.h"
 #include "rlgl.h"
 
 #include <math.h>
@@ -10,6 +11,8 @@
 #include <string.h>
 
 #define AUDIO_RATE 48000
+#define PREVIEW_W 320            // seek bar previews: pixels wide (160 points on a Retina screen)
+#define PREVIEW_MAX_H 640
 
 struct Video {
     char path[2048];
@@ -27,6 +30,10 @@ struct Video {
     unsigned levels_seq;     // the frame the levels were measured on
     Rectangle levels_region; // and in which region
     float lo, hi;            // the region's levels (0..1): what "Enhance" stretches to black and white
+    VThumb *thumbs;          // seek bar previews, from the first one asked for
+    unsigned char *pbuf;
+    Texture2D ptex;          // the preview shown last
+    double p_at;             // the time of its frame, -1 none
     // ---- shared with the audio callback, protected by audio_lock
     bool playing;
     bool waiting;            // a stream waits for data: the sound stops too, keeping its place
@@ -130,6 +137,9 @@ void video_close(Video *v) {
     if (audio_owner == v) audio_owner = NULL;
     pthread_mutex_unlock(&audio_lock);
     vdec_close(v->dec);
+    vthumb_free(v->thumbs);
+    if (v->ptex.id) UnloadTexture(v->ptex);
+    free(v->pbuf);
     UnloadTexture(v->tex);
     free(v->rgba);
     free(v);
@@ -356,6 +366,35 @@ void video_stats(const Video *v, VDecStats *out, int *stops) {
     *stops = v->stops;
 }
 const char *video_url(const Video *v) { return vdec_url(v->dec); }
+
+bool video_preview(Video *v, double t, Texture2D *tex, double *at) {
+    if (!v->thumbs) {
+        v->thumbs = vthumb_new(PREVIEW_W);
+        v->pbuf = malloc((size_t)PREVIEW_W * PREVIEW_MAX_H * 4);
+        v->p_at = -1;
+        if (!v->thumbs || !v->pbuf) return false;
+    }
+    if (!v->pbuf) return false;
+    double before = v->p_at;
+    int w = 0, h = 0;
+    if (!vthumb_get(v->thumbs, vdec_url(v->dec), t, &v->p_at, v->pbuf, PREVIEW_W * PREVIEW_MAX_H * 4, &w, &h)) return false;
+    if (v->p_at != before) {   // a new picture: into the texture (made anew when its size changes)
+        if (v->ptex.id && (v->ptex.width != w || v->ptex.height != h)) {
+            UnloadTexture(v->ptex);
+            v->ptex = (Texture2D){ 0 };
+        }
+        if (!v->ptex.id) {
+            Image img = { .data = v->pbuf, .width = w, .height = h, .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+            v->ptex = LoadTextureFromImage(img);
+            SetTextureFilter(v->ptex, TEXTURE_FILTER_BILINEAR);
+        } else {
+            UpdateTexture(v->ptex, v->pbuf);
+        }
+    }
+    *tex = v->ptex;
+    *at = v->p_at;
+    return v->ptex.id != 0;
+}
 bool video_failed(const Video *v) { return vdec_failed(v->dec); }
 bool video_has_audio(const Video *v) { return vdec_has_audio(v->dec); }
 

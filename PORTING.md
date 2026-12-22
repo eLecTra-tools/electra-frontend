@@ -173,9 +173,10 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - `inp_mod()` accepts Cmd (Super) or Ctrl, so shortcuts work everywhere. But tooltips are written for
   macOS ("Cmd+\", "Cmd+["), and Super is reserved by most Linux desktops: show "Ctrl" off macOS.
 
-### Video playback — `src/vdec.c`, `src/video.c`
+### Video playback — `src/vdec.c`, `src/video.c`, `src/vthumb.c`
 - FFmpeg (including libavfilter's `atempo` for playback speed) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
   (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
+- Seek bar previews (`vthumb.c`): FFmpeg and pthreads only, portable.
 - The zoomed region (experimental) uses a GLSL 330 fragment shader (bicubic, `video_draw_region`):
   fine wherever raylib runs on OpenGL 3.3; on OpenGL ES (`#version 100`) it fails to compile and the
   region falls back to bilinear filtering, and Enhance (done in the same shader) is unavailable.

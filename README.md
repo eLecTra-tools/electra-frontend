@@ -9,6 +9,8 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Video player**: click the picture to play/pause, double-click its left or right side to skip 10 s
   back or forward (more clicks, more seconds), hold it to play at 3× until you let go. `←` `→` skip
   10 s (`Shift`: 30 s), `<` `>` change the speed, `Space` plays/pauses.
+  Over the seek bar (or dragging it) a small picture shows the video at that time (the keyframe
+  before it: read with a second connection for a stream, once the pointer rests a moment).
   While a video plays the computer does not go to sleep or turn the screen off by itself (during a
   transcription or downloads it stays awake too, but the screen may turn off).
   *Zoom a region* (experimental, magnifier in the toolbar): drag a rectangle over the picture, such
@@ -109,6 +111,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
 | `find <text>`, `find-next [-1]` | search the active PDF with the find bar (`find.open`, `find.count`, `find.current`, `find.done`) |
 | `drag-link <text>` | drag across a visible link, selecting its text; `active.selection` is the selected text, `clipboard` what was copied (a `--script` run keeps copies inside the app) |
+| `get widget.<label>` | the value of a widget drawn in the last frame (`widget.seek preview`: the time shown, and of its frame) |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |
 | `view library\|new\|courses\|settings` | switch views (`Cmd+1` `Cmd+2` `Cmd+3` `Cmd+,`); `courses.*` keys describe the Courses view, `config.*` (`recordings`, `documents`, `llm`, `llm_command`, `llm_mode`) the settings, `form.video` the last video added |

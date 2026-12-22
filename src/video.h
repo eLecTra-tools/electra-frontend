@@ -43,6 +43,9 @@ double video_buffer_progress(const Video *v);   // 0..1 of what a waiting stream
 double video_buffered_until(const Video *v);    // media time read so far (INFINITY: all of it)
 void video_stats(const Video *v, VDecStats *out, int *stops);   // the network, and how often it waited
 const char *video_url(const Video *v);          // what the decoder reads (a stream's current link)
+// A small picture of the video near t, for the seek bar: true once one is ready (asked for in the
+// background, kept a while); *tex belongs to the video, *at is the time of the frame it shows
+bool video_preview(Video *v, double t, Texture2D *tex, double *at);
 bool video_failed(const Video *v);    // a stream broke (network error or expired link)
 bool video_has_audio(const Video *v);
 

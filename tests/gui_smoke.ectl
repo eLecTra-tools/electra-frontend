@@ -124,6 +124,16 @@ pause
 seek 7
 expect active.time >= 6.9
 expect active.playing == false
+# over the seek bar (paused: the controls stay), the picture at that time shows above the pointer
+wait-for "slider:Seek" 2
+move 764 726
+wait-until "widget.seek preview" ~ "00:15, frame at 1" 5
+move 364 726
+wait-until "widget.seek preview" ~ "00:03, frame at" 5
+screenshot shot_seek_preview.png
+move 784 300
+frames 2
+expect "widget.seek preview" == ""
 expect awake == none
 key space
 expect active.playing == true

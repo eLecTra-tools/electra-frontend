@@ -1494,12 +1494,7 @@ static void draw_video(Rectangle view, Tab *tab) {
                 A.scrubbing = false;
             }
         }
-        if (hover) {
-            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
-            char at[32];
-            fmt_clock(fmax(0, fmin(dur, (m.x - track.x) / track.width * dur)), at, sizeof(at));
-            ui_tooltip(at);
-        }
+        if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
         float grow = (hover || A.scrubbing) ? 2 : 0;
         Rectangle tr = { track.x, track.y - grow / 2, track.width, track.height + grow };
         ui_rounded(tr, 1.0f, (Color){ 255, 255, 255, 60 });
@@ -1511,6 +1506,28 @@ static void draw_video(Rectangle view, Tab *tab) {
         }
         ui_rounded((Rectangle){ tr.x, tr.y, tr.width * frac, tr.height }, 1.0f, T.accent);
         if (hover || A.scrubbing) ui_circle((Vector2){ tr.x + tr.width * frac, tr.y + tr.height / 2 }, 7, WHITE);
+    }
+
+    // over the seek bar (or dragging it): the picture at that time, above the pointer
+    if (dur > 0 && (hover || A.scrubbing)) {
+        double at_t = A.scrubbing ? A.scrub_time : fmax(0, fmin(dur, (m.x - track.x) / track.width * dur));
+        char when[32];
+        fmt_clock(at_t, when, sizeof(when));
+        Texture2D pt;
+        double shown;
+        bool pic = video_preview(v, at_t, &pt, &shown);
+        float iw = pic ? 160 : 0, ih = pic ? 160.0f * pt.height / pt.width : 0;
+        float lw = ui_measure(F.bold, when).x + 20, cw = fmaxf(iw + 8, lw), ch = (pic ? ih + 8 : 0) + 26;
+        float cx = fmaxf(bar.x + 8, fminf(bar.x + bar.width - 8 - cw, m.x - cw / 2));
+        Rectangle card = { cx, track.y - 14 - ch, cw, ch };
+        ui_rrect((Rectangle){ card.x - 1, card.y - 1, card.width + 2, card.height + 2 }, 7, (Color){ 255, 255, 255, 40 });
+        ui_rrect(card, 6, (Color){ 20, 20, 24, 235 });
+        if (pic) DrawTexturePro(pt, (Rectangle){ 0, 0, (float)pt.width, (float)pt.height },
+                                (Rectangle){ card.x + (cw - iw) / 2, card.y + 4, iw, ih }, (Vector2){ 0, 0 }, 0, WHITE);
+        ui_text_in(F.bold, when, (Rectangle){ card.x, card.y + ch - 26, cw, 24 }, 1, WHITE);
+        char value[64];
+        snprintf(value, sizeof(value), pic ? "%s, frame at %.1f" : "%s", when, shown);
+        ui_register("item", "seek preview", value, card, true);
     }
 
     if (A.speed_menu) {
