@@ -9,6 +9,9 @@
 // Text can be selected as in Preview: drag over the pages (double-click: words, triple: lines),
 // Cmd+C copies, Cmd+A selects everything, Esc clears. The worker that builds a page's display
 // list also extracts its text (MuPDF's structured text), which lives as long as the display list.
+//
+// Searching (pdf_find) goes through the pages a few at a time, within a few milliseconds a frame,
+// so a long document never holds up drawing; matches are highlighted as they are found.
 #include "pdfview.h"
 #include "input.h"
 #include "platform.h"
@@ -45,6 +48,11 @@ typedef struct {
     int page, tx, ty;
     float scale;
 } Job;
+
+// A match of the search: its quads (one per line it spans) in the document's quad list
+typedef struct {
+    int page, q0, nq;
+} FindHit;
 
 // A finished job waiting for the main thread to upload it
 typedef struct Rendered {
@@ -119,6 +127,17 @@ struct PdfDoc {
     Vector2 press_at;
     double click_t;          // the last press, for double and triple clicks
     int clicks;
+
+    // search (main thread): the matches of find_q found so far, in page order
+    char find_q[256];
+    int find_page;           // the next page to search (npages: all of them are)
+    int find_from;           // the page shown when the search began: its first match becomes current
+    FindHit *hits;
+    int nhits, cap_hits;
+    fz_quad *hq;
+    int nhq, cap_hq;
+    int find_cur;            // the current match, -1 none
+    bool find_show;          // scroll it into view
 
     Tile *tiles;             // main thread
     int ntiles, cap_tiles;
@@ -211,6 +230,7 @@ PdfDoc *pdf_open(const char *path, char *err, int errlen) {
     d->zoom = 1.0f;
     d->fit = true;
     d->pending_page = -1;
+    d->find_cur = -1;
 
     for (int i = 0; i < n; i++) {
         Page *pg = &d->pages[i];
@@ -293,6 +313,8 @@ void pdf_close(PdfDoc *d) {
         free_links(d->pages[i].links, d->pages[i].nlinks);
         if (d->pages[i].text) fz_drop_stext_page(ctx, d->pages[i].text);
     }
+    free(d->hits);
+    free(d->hq);
     free(d->pages);
     free(d->offs);
     fz_drop_document(ctx, d->doc);
@@ -805,6 +827,115 @@ static void select_input(PdfDoc *d, Rectangle area, float x_base, float dpi, boo
     d->sel_pb = page_at(d, area, x_base, dpi, m, &d->sel_b, NULL);
 }
 
+/* ---------------------------------------------------------------- search */
+
+static void find_add(PdfDoc *d, int page, const fz_quad *q, int n) {
+    if (d->nhits == d->cap_hits) {
+        int cap = d->cap_hits ? d->cap_hits * 2 : 64;
+        FindHit *grown = realloc(d->hits, sizeof(FindHit) * cap);
+        if (!grown) return;
+        d->hits = grown;
+        d->cap_hits = cap;
+    }
+    if (d->nhq + n > d->cap_hq) {
+        int cap = d->cap_hq ? d->cap_hq * 2 : 128;
+        while (cap < d->nhq + n) cap *= 2;
+        fz_quad *grown = realloc(d->hq, sizeof(fz_quad) * cap);
+        if (!grown) return;
+        d->hq = grown;
+        d->cap_hq = cap;
+    }
+    memcpy(d->hq + d->nhq, q, sizeof(fz_quad) * n);
+    d->hits[d->nhits] = (FindHit){ page, d->nhq, n };
+    d->nhq += n;
+    // the first match from the page that was shown is the one to go to
+    if (d->find_cur < 0 && page >= d->find_from) {
+        d->find_cur = d->nhits;
+        d->find_show = true;
+    }
+    d->nhits++;
+}
+
+// Searches the next pages, for about `budget` seconds (at least one page)
+static void find_work(PdfDoc *d, double budget) {
+    if (!d->find_q[0] || d->find_page >= d->npages) return;
+    static fz_quad quads[512];
+    static int marks[512];
+    double until = GetTime() + budget;
+    do {
+        int i = d->find_page++;
+        bool temp;
+        fz_stext_page *text = text_now(d, i, &temp);
+        if (!text) continue;
+        int n = 0;
+        fz_try(ctx) n = fz_search_stext_page(ctx, text, d->find_q, marks, quads, 512);
+        fz_catch(ctx) n = 0;
+        if (temp) fz_drop_stext_page(ctx, text);
+        for (int k = 0; k < n;) {   // a match starts at each mark and spans the quads up to the next
+            int e = k + 1;
+            while (e < n && !marks[e]) e++;
+            find_add(d, i, quads + k, e - k);
+            k = e;
+        }
+    } while (d->find_page < d->npages && GetTime() < until);
+    if (d->find_page >= d->npages && d->find_cur < 0 && d->nhits) {   // none after it: from the top
+        d->find_cur = 0;
+        d->find_show = true;
+    }
+}
+
+void pdf_find(PdfDoc *d, const char *query) {
+    if (!strcmp(query, d->find_q)) return;
+    snprintf(d->find_q, sizeof(d->find_q), "%s", query);
+    d->nhits = d->nhq = 0;
+    d->find_cur = -1;
+    d->find_page = 0;
+    d->find_from = d->current;
+    d->find_show = false;
+}
+
+void pdf_find_step(PdfDoc *d, int dir) {
+    if (!d->nhits) return;
+    d->find_cur = d->find_cur < 0 ? (dir > 0 ? 0 : d->nhits - 1) : (d->find_cur + dir + d->nhits) % d->nhits;
+    d->find_show = true;
+}
+
+void pdf_find_status(const PdfDoc *d, int *current, int *count, bool *done) {
+    *current = d->find_cur + 1;
+    *count = d->nhits;
+    *done = !d->find_q[0] || d->find_page >= d->npages;
+}
+
+// The matches on page i: all of them tinted, the current one stronger and outlined
+static void draw_hits(const PdfDoc *d, int i, Rectangle pr) {
+    const Page *pg = &d->pages[i];
+    for (int h = 0; h < d->nhits; h++) {
+        if (d->hits[h].page != i) continue;
+        bool cur = h == d->find_cur;
+        for (int k = 0; k < d->hits[h].nq; k++) {
+            fz_rect q = fz_rect_from_quad(d->hq[d->hits[h].q0 + k]);
+            Rectangle r = { pr.x + (q.x0 - pg->ox) * d->zoom - 1, pr.y + (q.y0 - pg->oy) * d->zoom - 1, (q.x1 - q.x0) * d->zoom + 2,
+                            (q.y1 - q.y0) * d->zoom + 2 };
+            DrawRectangleRec(r, cur ? (Color){ 255, 150, 0, 140 } : (Color){ 255, 214, 0, 90 });
+            if (cur) DrawRectangleLinesEx(r, 1.5f, (Color){ 230, 110, 0, 255 });
+        }
+    }
+}
+
+// Scrolls so that the current match is in view (a third of the way down), unless it already is
+static void find_scroll(PdfDoc *d, Rectangle area, float max_scroll) {
+    if (!d->find_show || d->find_cur < 0) return;
+    d->find_show = false;
+    const FindHit *h = &d->hits[d->find_cur];
+    const Page *pg = &d->pages[h->page];
+    fz_rect q = fz_rect_from_quad(d->hq[h->q0]);
+    float y = d->offs[h->page] + (q.y0 - pg->oy) * d->zoom, at = y - d->scroll;
+    if (at > area.height * 0.1f && at < area.height * 0.85f) return;
+    d->scroll_goal = clampf(y - area.height * 0.33f, 0, max_scroll);
+    d->animating = true;
+    d->elastic = false;
+}
+
 PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     d->view_area = area;
     d->frame++;
@@ -885,6 +1016,9 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
         layout(d);
         max_scroll = fmaxf(0, d->total_h - area.height);
     }
+
+    find_work(d, 0.004);
+    find_scroll(d, area, max_scroll);
 
     float dt = GetFrameTime();
     if (d->animating) {
@@ -1029,6 +1163,7 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
                 draw_part(t->tex, pr, d->zoom, t->scale, t->x0, t->y0, t->w, t->h);
             }
         }
+        draw_hits(d, i, pr);
         draw_selection(d, i, pr);
         if (hover && !on_bar && (d->selecting || CheckCollisionPointRec(mouse, pr))) {   // over text: an I-beam
             fz_point p = { pg->ox + (mouse.x - pr.x) / d->zoom, pg->oy + (mouse.y - pr.y) / d->zoom };

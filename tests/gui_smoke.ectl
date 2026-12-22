@@ -71,6 +71,34 @@ back
 idle
 expect active.page == 1
 
+# finding in the document (any case): the bar opens with its field focused, the first match from
+# the page shown is current; Enter goes to the next one (on page 2), Shift+Enter back, Esc closes
+key f cmd
+expect find.open == true
+expect focus == "Find in document"
+find introduction
+expect find.count == 2
+expect find.current == 1
+expect active.page == 1
+screenshot shot_find.png
+key enter
+frames 20
+expect find.current == 2
+expect active.page == 2
+key enter shift
+frames 20
+expect find.current == 1
+find-next
+expect find.current == 2
+find zzzz
+expect find.count == 0
+expect find.done == true
+key escape
+expect find.open == false
+expect focus == ""
+page 1
+idle
+
 # slide badge opens the deck at the right page in a new tab
 link "Open slide"
 idle

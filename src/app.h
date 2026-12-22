@@ -75,6 +75,9 @@ typedef struct {
     double video_speed;      // last chosen playback speed; videos open at it
     Rectangle last_zoom;     // (experimental) the region last zoomed, offered for the next video
     bool zoom_enhance;       // (experimental) the zoomed region with stretched contrast and sharpened
+    bool find_open;          // the find bar of the document toolbar (Cmd+F)
+    bool find_focus;         // give its field the keyboard on the next frame
+    char find_q[256];        // what it searches the active PDF for
     float zoom_split;        // (experimental) the share of the width the video takes beside a zoomed region
     double scrub_time;
 
@@ -109,6 +112,7 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
 void app_add_video(const char *path);
 bool app_start_job(void);
 void app_set_sidebar(bool open);
+void app_close_find(void);   // the find bar of the document toolbar
 
 // courses_view.c
 void draw_courses_view(Rectangle r);

@@ -67,6 +67,9 @@ backend's `./install.sh` puts `electra` where the app finds it (see the backend'
 - **Selecting text** in a PDF: drag over the pages (also across pages; the view scrolls at the
   edges), double-click for a word, triple-click for a line; `Cmd+C` copies, `Cmd+A` selects the
   whole document, `Esc` clears. Dragging from a link selects its text instead of following it.
+- **Finding text** in a PDF: `Cmd+F` (or the magnifier in the toolbar) opens a find bar; matches (any case)
+  are highlighted as the pages are searched, and the first one from the page you are on is shown.
+  `Enter` / `Cmd+G` go to the next one, with `Shift` to the previous one; `Esc` closes the bar.
 - **Minimal mode**: hide the sidebar (`Cmd+\` or `Cmd+Alt+S`) for a Preview-like reading view.
 
 ```sh
@@ -104,6 +107,7 @@ printf 'open notes.pdf\nidle\nscreenshot /tmp/a.png\n' | ./electra-gui --send
 | `open <file\|URL> [page\|time]` | a PDF or video in a tab; an `http(s)://` video streams (`active.buffering`, `active.buffered` seconds read ahead, `active.stops`, `active.stalls`, `active.reopens`) |
 | `speed <x>` | playback rate of the active video (0.5–4, pitch kept); also the speed button and `<` `>` |
 | `links`, `link <text>` | links visible in the active PDF, with the same descriptions as the tooltips |
+| `find <text>`, `find-next [-1]` | search the active PDF with the find bar (`find.open`, `find.count`, `find.current`, `find.done`) |
 | `drag-link <text>` | drag across a visible link, selecting its text; `active.selection` is the selected text, `clipboard` what was copied (a `--script` run keeps copies inside the app) |
 | `idle`, `wait-for <label>`, `wait-job` | wait for rendering/seeks/animations (the reply says how long, `ms`), a widget, or the electra run |
 | `wait-until <key> <op> <value> [s]` | like `expect`, waiting until it holds (`courses.loading == false`, `active.title == ...`) |

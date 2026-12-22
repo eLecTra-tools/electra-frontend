@@ -240,6 +240,16 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
     if (!strcmp(key, "history")) return OUT("%d", A.nhist);
+    if (!strcmp(key, "find.open")) return OUT("%s", A.find_open ? "true" : "false");
+    if (!strncmp(key, "find.", 5)) {   // the search of the active PDF: count, current (1-based), done
+        Tab *ft = app_active_tab();
+        int cur = 0, count = 0;
+        bool done = true;
+        if (ft && ft->kind == TAB_PDF) pdf_find_status(ft->pdf, &cur, &count, &done);
+        if (!strcmp(key, "find.count")) return OUT("%d", count);
+        if (!strcmp(key, "find.current")) return OUT("%d", cur);
+        if (!strcmp(key, "find.done")) return OUT("%s", done ? "true" : "false");
+    }
     if (!strcmp(key, "awake")) return OUT("%s", awake_name());   // what keeps the computer from idle sleep
     if (!strcmp(key, "window.w")) return OUT("%d", GetScreenWidth());
     if (!strcmp(key, "window.h")) return OUT("%d", GetScreenHeight());
@@ -702,6 +712,43 @@ static Video *active_video(void) {
     return t && t->kind == TAB_VIDEO ? t->video : NULL;
 }
 
+// find <text>: the find bar searches the active PDF for it; the reply comes once every page is searched
+static int c_find(SB *out) {
+    PdfDoc *d = active_pdf();
+    if (!d) return fail(out, "the active tab is not a PDF");
+    if (P.phase == 0) {
+        if (!has_arg(1)) return fail(out, "usage: find <text>");
+        snprintf(A.find_q, sizeof(A.find_q), "%s", arg(1));
+        A.find_open = true;
+        P.phase = 1;
+        P.frames = 600;
+    }
+    int cur, count;
+    bool done;
+    pdf_find_status(d, &cur, &count, &done);
+    if (!done && P.frames-- > 0) return C_WAIT;
+    if (P.frames-- > 590) return C_WAIT;   // a few frames more: the scroll to the match settles
+    sb_printf(out, ",\"count\":%d,\"current\":%d,\"page\":%d", count, cur, pdf_current_page(d) + 1);
+    return C_OK;
+}
+
+// find-next [-1]: the next (or previous) match
+static int c_find_next(SB *out) {
+    PdfDoc *d = active_pdf();
+    if (!d) return fail(out, "the active tab is not a PDF");
+    if (P.phase == 0) {
+        pdf_find_step(d, has_arg(1) && atoi(arg(1)) < 0 ? -1 : 1);
+        P.phase = 1;
+        P.frames = 20;   // the scroll eases
+    }
+    if (P.frames-- > 0) return C_WAIT;
+    int cur, count;
+    bool done;
+    pdf_find_status(d, &cur, &count, &done);
+    sb_printf(out, ",\"current\":%d,\"page\":%d", cur, pdf_current_page(d) + 1);
+    return C_OK;
+}
+
 static int c_page(SB *out) {
     PdfDoc *d = active_pdf();
     if (!d) return fail(out, "the active tab is not a PDF");
@@ -1059,6 +1106,8 @@ static const struct {
     { "close", c_close, "close [index]" },
     { "back", c_back, "back" },
     { "page", c_page, "page <n>" },
+    { "find", c_find, "find <text>   (the find bar of the active PDF; replies when it has searched every page)" },
+    { "find-next", c_find_next, "find-next [-1]   (the next match, or the previous one)" },
     { "zoom", c_zoom, "zoom <factor|percent|fit|in|out>" },
     { "links", c_links, "links                      links visible in the active PDF" },
     { "link", c_link, "link <index|text>          click a visible link" },

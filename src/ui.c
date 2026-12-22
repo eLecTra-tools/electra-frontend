@@ -201,6 +201,10 @@ void ui_set_cursor(int cursor) { U.cursor = cursor; }
 void ui_tooltip(const char *text) { snprintf(U.tooltip, sizeof(U.tooltip), "%s", text); }
 bool ui_text_focused(void) { return U.focus != 0; }
 void ui_clear_focus(void) { U.focus = 0; }
+void ui_focus_field(char *buf, const char *label) {
+    U.focus = (unsigned)(uintptr_t)buf;   // the id ui_textfield gives the field
+    snprintf(U.focus_label, sizeof(U.focus_label), "%s", label ? label : "");
+}
 
 static unsigned hash_id(const char *s, Rectangle r) {
     unsigned h = 2166136261u;
@@ -591,6 +595,16 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
         break;
     case ICON_CHEVRON:
         L(0.38f, 0.22f, 0.66f, 0.5f); L(0.66f, 0.5f, 0.38f, 0.78f);
+        break;
+    case ICON_SEARCH:   // a magnifier
+        ARC(0.43f, 0.43f, 0.26f, 0, 360);
+        L(0.62f, 0.62f, 0.84f, 0.84f);
+        break;
+    case ICON_UP:
+        L(0.24f, 0.64f, 0.5f, 0.36f); L(0.5f, 0.36f, 0.76f, 0.64f);
+        break;
+    case ICON_DOWN:
+        L(0.24f, 0.36f, 0.5f, 0.64f); L(0.5f, 0.64f, 0.76f, 0.36f);
         break;
     case ICON_TRASH:   // a lid with a handle over a can with two grooves
         L(0.16f, 0.27f, 0.84f, 0.27f);

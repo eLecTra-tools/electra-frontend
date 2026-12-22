@@ -841,6 +841,10 @@ static void handle_shortcuts(void) {
     if (inp_key_pressed(KEY_O)) plat_dialog_open(DLG_PDF, "Open a PDF", TAG_PDF);
     if (A.view != VIEW_LIBRARY) return;
     if (inp_key_pressed(KEY_W) && A.ntabs) app_close_tab(A.active);
+    if (inp_key_pressed(KEY_F) && t && t->kind == TAB_PDF) {   // find in the document: the bar, its field focused
+        A.find_open = true;
+        A.find_focus = true;
+    }
     if (inp_key_pressed(KEY_LEFT_BRACKET)) app_go_back();
     if (inp_key_pressed(KEY_TAB) && A.ntabs) set_active((A.active + 1) % A.ntabs);
 }
@@ -998,6 +1002,62 @@ static bool reveal_button(Rectangle r) {
     return ui_icon_button(r, ICON_FOLDER, tip, true);
 }
 
+#define FIND_LABEL "Find in document"
+
+void app_close_find(void) {
+    A.find_open = false;
+    if (!strcmp(ui_focused_label(), FIND_LABEL)) ui_clear_focus();
+}
+
+// The find bar, from x to at most right: a field, "3 of 17", previous, next and close. Enter and
+// Cmd+G go to the next match, Shift with them to the previous one, Esc closes. Returns where it ends.
+static float draw_find_bar(Rectangle r, PdfDoc *d, float x, float right) {
+    float cy = r.y + (r.height - 30) / 2;
+    float fw = fminf(240, right - x - 86 - 3 * 32);
+    if (fw < 90) fw = 90;
+    bool had_focus = !strcmp(ui_focused_label(), FIND_LABEL);
+    if (A.find_focus) {
+        ui_focus_field(A.find_q, FIND_LABEL);
+        A.find_focus = false;
+        had_focus = true;
+    }
+    bool shift = inp_key_down(KEY_LEFT_SHIFT) || inp_key_down(KEY_RIGHT_SHIFT);
+    bool enter = had_focus && (inp_key_pressed(KEY_ENTER) || inp_key_pressed(KEY_KP_ENTER));
+    bool esc = had_focus && inp_key_pressed(KEY_ESCAPE);
+    ui_textfield((Rectangle){ x, cy, fw, 30 }, A.find_q, sizeof(A.find_q), FIND_LABEL);
+    pdf_find(d, A.find_q);
+    if (enter) {
+        pdf_find_step(d, shift ? -1 : 1);
+        ui_focus_field(A.find_q, FIND_LABEL);   // the field keeps the keyboard for the next Enter
+    }
+    if (inp_mod() && inp_key_pressed(KEY_G)) pdf_find_step(d, shift ? -1 : 1);
+    if (esc) {
+        app_close_find();
+        return x;
+    }
+    x += fw + 8;
+    int cur, count;
+    bool done;
+    pdf_find_status(d, &cur, &count, &done);
+    char label[48] = "";
+    if (A.find_q[0]) {
+        if (count) snprintf(label, sizeof(label), "%d of %d%s", cur, count, done ? "" : "+");
+        else snprintf(label, sizeof(label), done ? "No matches" : "Searching...");
+    }
+    ui_text_in(F.small, label, (Rectangle){ x, r.y, 78, r.height }, 0, count || !done ? T.muted : T.danger);
+    ui_register("item", "find status", label, (Rectangle){ x, r.y, 78, r.height }, true);
+    x += 82;
+    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_UP, "Previous match (Shift+Enter)", count > 0)) pdf_find_step(d, -1);
+    x += 32;
+    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_DOWN, "Next match (Enter)", count > 0)) pdf_find_step(d, 1);
+    x += 32;
+    if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_X, "Close the find bar (Esc)", true)) {
+        app_close_find();
+        pdf_find(d, "");
+    }
+    return x + 32;
+}
+
 static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     DrawRectangleRec(r, T.panel);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
@@ -1025,6 +1085,15 @@ static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     ui_text_in(F.ui, buf, (Rectangle){ rx, r.y, 54, r.height }, 1, T.text);
     rx -= 32;
     if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_OUT, "Zoom out (-)", true)) pdf_zoom_by(d, 1 / 1.15f);
+    rx -= 12;
+    DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
+    rx -= 38;
+    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_SEARCH, "Find in the document (Cmd+F)", true)) {
+        A.find_open = !A.find_open;
+        A.find_focus = A.find_open;
+    }
+    if (A.find_open) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
+    if (A.find_open) left = draw_find_bar(r, d, left + 16, rx - 12);
     toolbar_title(r, pdf_title(d), left, rx);
 }
 
@@ -1483,6 +1552,7 @@ static void draw_library_view(Rectangle r) {
     Rectangle tb = { r.x, y, r.width, TOOLBAR_H };
     Rectangle view = { r.x, y + TOOLBAR_H, r.width, r.y + r.height - y - TOOLBAR_H };
     if (t->kind == TAB_PDF) {
+        if (!A.find_open) pdf_find(t->pdf, "");   // closed: no highlights
         draw_pdf_toolbar(tb, t->pdf);
         t = app_active_tab();
         if (t && t->kind == TAB_PDF) draw_pdf(view, t->pdf);
