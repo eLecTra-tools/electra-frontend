@@ -21,6 +21,7 @@ Legend: ✅ works · ⚠️ degraded fallback · ❌ missing · ❔ written but 
 | Title bar styling | ✅ | ❌ | ❌ |
 | App icon | ✅ Dock | ❔ window icon | ❔ window icon |
 | App bundle / desktop integration | ✅ `.app` | ❌ | ❌ |
+| Updating itself | ✅ | ❌ | ❌ |
 | Double-click interval (system setting) | ✅ | ⚠️ fixed 0.4 s | ⚠️ fixed 0.4 s |
 | No idle sleep while playing / working | ✅ | ❌ | ❌ |
 | Move to Trash (deleting a downloaded recording) | ✅ | ❌ | ❌ |
@@ -139,6 +140,12 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   Linux needs a `.desktop` file (`Exec=electra-gui %F`, `MimeType=`); Windows file associations.
 - The job runner falls back to the login shell from `getpwuid` when `SHELL` is unset (apps started
   from Finder have no shell environment of their own).
+
+### Updates — `src/update.c`, `packaging/install.sh`
+- The bundled `install.sh` finds, downloads and swaps in a new version, using macOS tools (`plutil`,
+  `codesign`, `ditto`, `open`, `stat -f`, `sort -V`). `update.c` finds it with `_NSGetExecutablePath`
+  and starts the swap with `fork`/`setsid`. Elsewhere there is no installer and no update is offered;
+  a port needs its own script with the same options and output (on Windows, also a process launch).
 
 ### Window chrome — `src/platform.c` (`plat_style_titlebar`)
 - macOS: transparent title bar with the app background color and the dark appearance, through

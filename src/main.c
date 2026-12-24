@@ -10,6 +10,7 @@
 #include "links.h"
 #include "platform.h"
 #include "setup.h"
+#include "update.h"
 #include "ui.h"
 
 #include <ctype.h>
@@ -183,6 +184,11 @@ static void load_settings(void) {
     app_config_changed();
     // on-demand slides live in a temporary folder that is gone after a restart
     if (A.slides[0] && courses_is_temp(A.slides) && !DirectoryExists(A.slides)) A.slides[0] = '\0';
+    // 1.0.0 could save notes there, where they went with it
+    if (courses_is_temp(A.output)) {
+        A.output[0] = '\0';
+        if (A.course[0]) courses_notes_dir(A.course, A.output, sizeof(A.output));
+    }
 }
 
 void app_config_path(char *out, int outlen) { config_file(out, outlen, "config"); }
@@ -716,6 +722,17 @@ void app_add_video(const char *path) {
     snprintf(A.videos[A.nvideos++], PATH_LEN, "%s", abs);
 }
 
+void app_form_course(const char *course) {
+    bool other = strcmp(A.course, course) != 0;
+    if (other) {
+        A.nvideos = 0;
+        A.slides[0] = '\0';
+        snprintf(A.course, sizeof(A.course), "%s", course);
+    }
+    // an output folder chosen by hand stays for as long as the course does
+    if (other || !A.output[0] || courses_is_temp(A.output)) courses_notes_dir(course, A.output, sizeof(A.output));
+}
+
 /* ================================================================ input events */
 
 static void handle_dialog_result(void) {
@@ -951,6 +968,37 @@ static void nav_item(Rectangle r, const char *label, int icon, int view) {
     if (ui_clicked(r, label)) A.view = view;
 }
 
+static bool update_restart;   // the user asked to restart into the new version
+
+// A newer eLecTra: a card at the foot of the sidebar offers it, then follows the download. It
+// replaces this one when the user restarts. Returns the height it takes, 0 when there is none.
+static float draw_update(Rectangle r) {
+    int st = update_state();
+    if (st != UPDATE_AVAILABLE && st != UPDATE_RUNNING && st != UPDATE_READY && st != UPDATE_FAILED) return 0;
+    char title[128], what[512];
+    snprintf(title, sizeof(title), "eLecTra %s", update_version());
+    update_message(what, sizeof(what));
+    if (st == UPDATE_AVAILABLE) snprintf(what, sizeof(what), "A new version is available");
+    else if (st == UPDATE_READY) snprintf(what, sizeof(what), A.run.running ? "Ready, once the transcription ends" : "Ready to install");
+    ui_rounded(r, 0.12f, T.surface);
+    float x = r.x + 12, w = r.width - 24;
+    ui_text_in(F.bold, title, (Rectangle){ x, r.y + 9, w, 20 }, 0, T.text);
+    ui_text_in(F.small, what, (Rectangle){ x, r.y + 30, w, 18 }, 0, st == UPDATE_FAILED ? T.danger : T.muted);
+    if (st == UPDATE_FAILED && ui_hover(r)) ui_tooltip(what);
+    if (st == UPDATE_RUNNING) {
+        Rectangle bar = { x, r.y + 68, w, 3 };
+        ui_rounded(bar, 1, T.border);
+        ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)update_progress(), bar.height }, 1, T.accent);
+        return r.height + 10;
+    }
+    Rectangle b = { x, r.y + 55, w / 2 - 4, 28 }, news = { x + w / 2 + 4, r.y + 55, w / 2 - 4, 28 };
+    if (st == UPDATE_READY) {
+        if (!A.run.running && ui_button(b, "Restart", BTN_PRIMARY, ICON_NONE)) update_restart = true;
+    } else if (ui_button(b, st == UPDATE_FAILED ? "Retry" : "Update", BTN_PRIMARY, ICON_NONE)) update_start();
+    if (ui_button(news, "What's new", BTN_GHOST, ICON_NONE)) plat_open(update_page());
+    return r.height + 10;
+}
+
 static void draw_sidebar(Rectangle r) {
     DrawRectangleRec(r, T.sidebar);
     DrawRectangleRec((Rectangle){ r.x + r.width - 1, r.y, 1, r.height }, T.border);
@@ -990,7 +1038,8 @@ static void draw_sidebar(Rectangle r) {
     ui_text(F.small, shown, r.x + 20, y, T.muted);
     y += 24;
 
-    Rectangle list = { r.x, y, r.width - 1, r.y + r.height - y - 8 };
+    float uh = draw_update((Rectangle){ r.x + 10, r.y + r.height - 104, r.width - 20, 94 });
+    Rectangle list = { r.x, y, r.width - 1, r.y + r.height - y - 8 - uh };
     if (A.nlib == 0) {
         const char *hint = A.library[0] ? "No PDFs in this folder" : "Choose a folder with lecture PDFs";
         ui_text_in(F.small, hint, (Rectangle){ r.x + 20, y + 4, r.width - 40, 20 }, 0, T.faint);
@@ -2100,21 +2149,10 @@ static double last_motion = -10;   // last scroll or pinch: frames run at the di
 // form, with the course's name and its slides folder (the teachers' PDFs, which the slide matcher
 // searches): the course folder, or the temporary one when documents are fetched on demand
 static void add_course_recording(const char *file, const char *course) {
-    char dir[PATH_LEN];
-    snprintf(dir, sizeof(dir), "%s", file);
-    for (int up = 0; up < 2; up++) {   // <course folder>/Recordings/<file>
-        char *s = strrchr(dir, '/');
-        if (s) *s = '\0';
-    }
-    if (strcmp(A.course, course) != 0) {   // the form holds one course at a time
-        A.nvideos = 0;
-        A.slides[0] = '\0';
-        snprintf(A.course, sizeof(A.course), "%s", course);
-    }
+    app_form_course(course);
     char slides[PATH_LEN];
     courses_slides_dir(course, slides, sizeof(slides));
     if (courses_has_pdfs(slides)) snprintf(A.slides, sizeof(A.slides), "%s", slides);
-    if (!A.output[0]) snprintf(A.output, sizeof(A.output), "%s/Notes", dir);
     app_add_video(file);
     app_save_settings();
     toast(false, "Ready to transcribe: %s", base_name(file));
@@ -2194,12 +2232,19 @@ static void app_frame(bool live) {
         }
     }
     // no idle sleep while a lecture plays (screen on), nor during a transcription or downloads
-    plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() || setup_state() == SETUP_RUNNING ? AWAKE_SYSTEM : AWAKE_NONE);
+    plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() || setup_state() == SETUP_RUNNING || update_state() == UPDATE_RUNNING
+                  ? AWAKE_SYSTEM : AWAKE_NONE);
 
     // sidebar slide animation
     float target = A.sidebar_open ? SIDEBAR_W : 0;
     A.sidebar_w += (target - A.sidebar_w) * fminf(1.0f, GetFrameTime() * 16);
     if (fabsf(target - A.sidebar_w) < 0.5f) A.sidebar_w = target;
+
+    static bool told;   // the card is in the sidebar, which may be hidden
+    if (!told && update_state() == UPDATE_AVAILABLE) {
+        told = true;
+        if (!A.sidebar_open) toast(false, "eLecTra %s is available: see the sidebar", update_version());
+    }
 
     float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
     bool statusbar = A.sidebar_open || A.run.running;   // minimal mode keeps it only while a job runs
@@ -2325,7 +2370,7 @@ int main(int argc, char **argv) {
     while (!quit && !WindowShouldClose()) {
         double start = GetTime();
         app_frame(false);
-        quit = cmd_frame_end();
+        quit = cmd_frame_end() || update_restart;
         if (screenshot && ++frame == screenshot_frames) {
             rlDrawRenderBatchActive();   // the last draws are still batched; flush them into the framebuffer
             Image img = LoadImageFromScreen();
@@ -2355,5 +2400,6 @@ int main(int argc, char **argv) {
     ui_unload_fonts();
     ui_unload_shapes();
     CloseWindow();
+    if (update_restart) update_replace();   // once this process is gone
     return cmd_exit_code();
 }

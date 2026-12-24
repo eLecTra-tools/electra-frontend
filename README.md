@@ -14,7 +14,9 @@ curl -fsSL https://github.com/eLecTra-tools/electra-frontend/releases/latest/dow
 
 Or get the `.dmg` from [Releases](https://github.com/eLecTra-tools/electra-frontend/releases). It is not notarized: allow it in *System Settings › Privacy & Security*.
 
-On first use the app downloads LaTeX and the speech model (360 MB). Writing notes needs an AI command-line tool, such as Claude Code or Gemini CLI.
+The app looks for new versions on GitHub when it starts, and updates itself when you say so.
+
+On first use it downloads LaTeX and the speech model (360 MB). Writing notes needs an AI command-line tool, such as Claude Code or Gemini CLI.
 
 ## Build
 

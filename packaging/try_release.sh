@@ -43,4 +43,17 @@ say -v Samantha -o "$T/voice.aiff" "Today we study gradient descent. The gradien
 [[ -s "$T/out/lecture.pdf" ]] || { echo "FAIL no notes" >&2; tail -30 "$T/log" >&2; exit 1; }
 grep -qi "gradient" "$T/out/generated/lecture/lecture.txt" || { echo "FAIL transcription" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"   # it did not write into itself
-echo "release: installs, runs and writes notes ($(command -v pdflatex >/dev/null && echo "this Mac's LaTeX" || echo "its own LaTeX"))"
+
+# the same app as an older version updates itself to this release
+new="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+plutil -replace CFBundleShortVersionString -string 0.0.1 "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP" 2>/dev/null
+export ELECTRA_DOWNLOADS="file://$DIST" ELECTRA_UPDATES="$T/update" ELECTRA_OPEN=true
+UP="$APP/Contents/Resources/install.sh"
+"$UP" --check | grep -qx "latest $new" || { echo "FAIL the update is not found" >&2; exit 1; }
+"$UP" --download | tail -1
+"$UP" --replace 999999
+[[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$new" ]] || { echo "FAIL not updated" >&2; exit 1; }
+codesign --verify --deep --strict "$APP"
+"$APP/Contents/MacOS/electra-gui" --export-icon "$T/icon2.png"
+echo "release: installs, runs, writes notes and updates ($(command -v pdflatex >/dev/null && echo "this Mac's LaTeX" || echo "its own LaTeX"))"

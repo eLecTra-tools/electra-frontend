@@ -6,6 +6,7 @@
 #include "input.h"
 #include "platform.h"
 #include "ui.h"
+#include "update.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -245,6 +246,20 @@ void draw_settings_view(Rectangle r) {
     if (!CFG.llm_cli[0]) {
         ui_text_in(F.small, "No tool chosen yet: electra asks in the terminal on its first run, or choose one here.",
                    (Rectangle){ x + 4, y, w, 18 }, 0, T.warn);
+    }
+    if (update_state() != UPDATE_NONE) {   // a release: a build from source has no updates
+        y += 36;
+        y = section("UPDATES", NULL, x, y, w);
+        int st = update_state();
+        char line[160];
+        const char *what = st == UPDATE_CHECKING ? "Looking for a new version..." : st == UPDATE_CURRENT ? "This is the latest version"
+                         : st == UPDATE_UNKNOWN ? "Could not look for a new version" : "A new version is in the sidebar";
+        snprintf(line, sizeof(line), "eLecTra %s", update_current());
+        ui_text(F.bold, line, x + 4, y + 2, T.text);
+        ui_text(F.small, what, x + 4, y + 24, T.muted);
+        if ((st == UPDATE_CURRENT || st == UPDATE_UNKNOWN) &&
+            ui_button((Rectangle){ x + w - 170, y + 4, 170, 32 }, "Check for updates", BTN_SECONDARY, ICON_REFRESH)) update_check();
+        y += 48;
     }
     measured = y + scroll - r.y + 40;
     EndScissorMode();

@@ -21,4 +21,7 @@ void setup_start(void);          // download it, in the background
 double setup_progress(void);     // 0..1
 void setup_message(char *out, int outlen);   // the step it is at, or why it failed
 
+// Runs a script with one option; its output, line by line, goes to `each`. Returns its exit status.
+int setup_run(const char *script, const char *option, void (*each)(const char *line));
+
 #endif

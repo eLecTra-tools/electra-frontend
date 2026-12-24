@@ -123,6 +123,7 @@ bool courses_take_message(char *out, int outlen);    // an error to show, one at
 // Course materials: files are downloaded with the user's WeBeep session into
 // <materials folder>/<course>/[<WeBeep folder>/]<file> (~/Documents/eLecTra, or $ELECTRA_MATERIALS_DIR)
 void courses_course_dir(char *out, int outlen);   // the open course's folder
+void courses_notes_dir(const char *course, char *out, int outlen);   // where its notes go: <its folder>/Notes
 void courses_material_path(const CourseFile *m, char *out, int outlen);
 int courses_material_state(const CourseFile *m, double *progress);   // MAT_*
 void courses_material_get(const CourseFile *m, int then);            // a link opens in the browser

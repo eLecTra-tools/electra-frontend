@@ -42,11 +42,10 @@ const char *setup_electra(const char *command) {
     return !strcmp(command, "electra") && setup_bundled()[0] ? setup_bundled() : command;
 }
 
-// Runs the bundled electra with one option; its output, line by line, goes to `each`
-static int run(const char *option, void (*each)(const char *line)) {
+int setup_run(const char *script, const char *option, void (*each)(const char *line)) {
     char cmd[4400] = "'";
     int n = 1;
-    for (const char *p = setup_bundled(); *p && n < (int)sizeof(cmd) - 64; p++) {   // quoted for the shell
+    for (const char *p = script; *p && n < (int)sizeof(cmd) - 64; p++) {   // quoted for the shell
         if (*p == '\'') n += snprintf(cmd + n, sizeof(cmd) - n, "'\\''");
         else cmd[n++] = *p;
     }
@@ -81,7 +80,7 @@ static void on_setup(const char *line) {
 }
 
 static void *check_main(void *arg) {
-    int r = run("--check", on_check);
+    int r = setup_run(setup_bundled(), "--check", on_check);
     pthread_mutex_lock(&lock);
     state = r == 0 ? SETUP_READY : missing_mb > 0 ? SETUP_NEEDED : SETUP_NONE;   // it cannot tell: don't get in the way
     pthread_mutex_unlock(&lock);
@@ -89,7 +88,7 @@ static void *check_main(void *arg) {
 }
 
 static void *setup_main(void *arg) {
-    int r = run("--setup", on_setup);
+    int r = setup_run(setup_bundled(), "--setup", on_setup);
     pthread_mutex_lock(&lock);
     state = r == 0 ? SETUP_READY : SETUP_FAILED;
     pthread_mutex_unlock(&lock);

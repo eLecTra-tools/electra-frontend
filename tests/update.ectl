@@ -1,0 +1,23 @@
+# Settings saved by 1.0.0 with the notes in the temporary folder, which is emptied on quitting
+expect form.course == "Old Course"
+expect form.output ~ "/materials/Old Course/Notes"
+# A newer version: offered, downloaded when asked, started on Restart (which quits the app)
+wait-until update == available 5
+frames 3
+screenshot shot_update.png
+click "button:Update"
+wait-until update == failed 5
+frames 2
+click "button:Retry"
+wait-until update == running 5
+expect awake == system
+wait 500
+screenshot shot_update_running.png
+wait-until update == ready 8
+view settings
+frames 3
+scroll -20 900 500
+frames 5
+screenshot shot_update_ready.png
+click "button:Restart"
+wait 3000

@@ -119,6 +119,8 @@ void app_go_back(void);
 void app_follow_link(const char *uri, const char *doc_path);
 void app_describe_link(const char *uri, const char *doc_path, char *out, int outlen);
 void app_add_video(const char *path);
+// The form is for this course: another one starts it anew (no videos or slides, its own Notes folder)
+void app_form_course(const char *course);
 bool app_start_job(void);
 void app_set_sidebar(bool open);
 void app_close_find(void);

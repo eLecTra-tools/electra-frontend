@@ -504,11 +504,7 @@ static bool is_pdf(const CourseFile *m) { return !strcasecmp(extension(m), "pdf"
 
 // The New transcription form, for this course: its name, and its folder as the slides folder
 static void use_course_for_transcription(const char *dir) {
-    const char *name = CO.courses[CO.open].name;
-    if (strcmp(A.course, name) != 0) {
-        A.nvideos = 0;
-        snprintf(A.course, sizeof(A.course), "%s", name);
-    }
+    app_form_course(CO.courses[CO.open].name);
     snprintf(A.slides, sizeof(A.slides), "%s", dir);
     app_save_settings();
     A.view = VIEW_NEW;

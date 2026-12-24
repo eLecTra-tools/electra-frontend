@@ -13,6 +13,7 @@
 #   make test-all        all of the above
 #   make test-stream     streaming through network faults (hangs, slow patches, expired links), ~1 min
 #   make test-stream-tsan  the same under ThreadSanitizer
+#   make test-update     the installer finding, downloading and replacing versions
 #   make test-gui        scripted end-to-end run of the real app (needs a display)
 #   make test-gui-asan   the end-to-end run with an ASan+UBSan build of the app
 #   make test-gui-tsan   the end-to-end run with a TSan build of the app
@@ -194,7 +195,19 @@ test-setup: $(TARGET) $(FIXTURES)
 	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_BUNDLED=$(CURDIR)/tests/fake_bundled.sh \
 	    $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/setup.ectl
 
-test-gui: $(TARGET) $(FIXTURES) test-setup
+# The installer's updates, with small stand-in apps
+test-update:
+	tests/update_tests.sh
+
+# The update card, and settings of 1.0.0 that send notes to the temporary folder
+test-update-gui: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && mkdir $$d/eLecTra && \
+	    printf 'course=Old Course\noutput=%s/eLecTra-%s/Notes\n' $$d $$(id -u) > $$d/eLecTra/gui.conf && \
+	    cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_INSTALLER=$(CURDIR)/tests/fake_installer.sh \
+	    ELECTRA_MATERIALS_DIR=$(CURDIR)/build/fixtures/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/update.ectl && \
+	    for i in 1 2 3 4 5 6 7 8 9 10; do [ -f $$d/replaced ] && break; sleep 0.3; done && [ -f $$d/replaced ] && echo "update: replaced on quitting"
+
+test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -206,6 +219,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

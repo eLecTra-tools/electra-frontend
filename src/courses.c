@@ -1127,6 +1127,12 @@ void courses_course_dir(char *out, int outlen) {
     course_dir_of(CO.open >= 0 ? CO.courses[CO.open].name : NULL, out, outlen);
 }
 
+void courses_notes_dir(const char *course, char *out, int outlen) {
+    char dir[2048];
+    course_dir_of(course, dir, sizeof(dir));
+    snprintf(out, outlen, "%s/Notes", dir);
+}
+
 void courses_temp_dir(char *out, int outlen) {
     const char *t = getenv("TMPDIR");
     char root[2048];
@@ -1139,8 +1145,11 @@ void courses_temp_dir(char *out, int outlen) {
 bool courses_is_temp(const char *path) {
     char t[2048];
     courses_temp_dir(t, sizeof(t));
-    size_t n = strlen(t);
-    return !strncmp(path, t, n) && path[n] == '/';
+    // macOS's /var is a link to /private/var, and paths come both ways
+    const char *dir = !strncmp(t, "/private/", 9) ? t + 8 : t;
+    if (!strncmp(path, "/private/", 9)) path += 8;
+    size_t n = strlen(dir);
+    return !strncmp(path, dir, n) && (path[n] == '/' || !path[n]);
 }
 
 void courses_slides_dir(const char *course, char *out, int outlen) {

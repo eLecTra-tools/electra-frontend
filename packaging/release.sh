@@ -89,6 +89,10 @@ tar -xzf "$PY" -C "$RES" --exclude '*/test' --exclude '*/idlelib' --exclude '*/t
 echo "== libraries"
 python3 packaging/bundle_libs.py "$APP"
 cp packaging/THIRD-PARTY.txt "$RES/"
+if [[ -n "$REPO" ]]; then   # what the app updates itself with
+    sed "s#@REPO@#$REPO#" packaging/install.sh > "$RES/install.sh"
+    chmod 755 "$RES/install.sh"
+fi
 
 # the speech model is downloaded by the app when it is first used, never shipped
 if find "$APP" \( -name 'ggml*' -o -name '*.gguf' -o -size +60M \) | grep .; then

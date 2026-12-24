@@ -26,7 +26,7 @@ jobs:
           git clone -q "https://github.com/$BACKEND_REPO" backend
           git -C backend checkout -q "$GITHUB_REF_NAME" 2>/dev/null || echo "the backend has no $GITHUB_REF_NAME: using its main branch"
       - run: brew install raylib mupdf ffmpeg ghostscript cmake
-      - run: make test
+      - run: make test test-update
       - run: BACKEND=backend packaging/release.sh
       - uses: actions/upload-artifact@v4
         with: { name: dist, path: build/dist }
@@ -48,5 +48,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: dist, path: dist }
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      - name: Publish, unless it was already done by hand
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }
