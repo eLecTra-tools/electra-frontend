@@ -31,9 +31,15 @@ bool rs_pending(const Resampler *r);   // received motion not handed out yet
 // so starts come e.g. 5 and 12 ms apart at 120 Hz. Sampling at the start time would move content by
 // 0.6x and 1.4x of a refresh in turn. This clock advances by whole refresh periods instead, slowly
 // pulled toward the real start times, and starts over after idle gaps.
+// Frames can also start faster than the display refreshes: at 60 Hz macOS lets two through per
+// refresh. The steps are then the frames' average spacing, or the clock would run ahead. It never
+// goes back: the content would jump against the scroll.
+#define FC_GAPS 8
 typedef struct {
     double t;   // the last frame's time (0: not started)
     double last;   // the last real start time
+    double gaps[FC_GAPS];   // the latest spacings of the starts
+    int head;
 } FrameClock;
 
 // Once per frame, with the real time and the display's refresh period; returns the frame's time

@@ -202,6 +202,36 @@ static void test_frame_clock(void) {
     CHECK(fc_tick(&c, now, P) == now);
 }
 
+// A 60 Hz display, where macOS lets two frames start per refresh (3 and 14 ms apart), after idle frames
+// one refresh apart. The clock must neither run ahead nor step back: with the list at its top and a
+// flick pushing it further up, each step back would show it away from the top for a moment.
+static void test_fast_frames(void) {
+    const double P = 1.0 / 60;
+    static const double gaps[][2] = { { 0.003, 2.0 / 120 }, { 0.008, 2.0 / 120 }, { 0.0025, 0.0055 } };   // first, both
+    for (int g = 0; g < 3; g++) {
+        FrameClock c = { 0 };
+        Resampler r = { 0 };
+        double now = 100, prev = 0, start = 0, ev = 0, scroll = 0, away = 0, worst = 0;
+        unsigned seed = 3;
+        for (int i = 0; i < 260; i++) {
+            if (i < 20) now += P;
+            else now = now + (i % 2 ? gaps[g][1] - gaps[g][0] : gaps[g][0]) + ((int)(rand_r(&seed) % 5) - 2) * 0.0003;
+            if (i == 20) start = ev = now;
+            for (; i >= 20 && ev + 0.002 < now; ev += P) rs_add(&r, ev, 0, 1500 * exp(-(ev - start) / 0.35) * P);
+            double t = fc_tick(&c, now, P), dx, dy;
+            CHECK(t >= prev);
+            CHECK(fabs(t - now) <= P * 1.01);
+            if (i > 60) worst = fmax(worst, fabs(t - prev - gaps[g][1] / 2));
+            prev = t;
+            rs_take(&r, t, &dx, &dy);
+            scroll = fmax(0, scroll - dy);
+            away = fmax(away, scroll);
+        }
+        CHECK(away < 0.01);
+        CHECK(worst < 0.002);   // even steps
+    }
+}
+
 static void test_resample(void) {
     enum { MAXE = 512, MAXF = 1024 };
     static double et[MAXE], ed[MAXE], out[MAXF], naive[MAXF], ft[MAXF];
@@ -277,6 +307,7 @@ int main(int argc, char **argv) {
     test_links();
     test_config();
     test_script();
+    test_fast_frames();
     test_resample();
     test_frame_clock();
     if (argc > 1) test_runner(argv[1]);

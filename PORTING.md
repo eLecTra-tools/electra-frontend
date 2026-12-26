@@ -86,7 +86,8 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Samples are taken at a steady frame clock (`fc_tick`), not at the time each frame starts: with
   OpenGL on macOS the swap returns unevenly (frames start 5 and 12 ms apart at 120 Hz while the
   display shows one per 8.3 ms). The refresh period comes from `NSScreen.maximumFramesPerSecond`;
-  a port passes its display's rate (GLFW `glfwGetVideoMode` refresh rate, DXGI on Windows).
+  a port passes its display's rate (GLFW `glfwGetVideoMode` refresh rate, DXGI on Windows). At 60 Hz
+  macOS starts two frames per refresh; the clock then steps by the frames' average spacing.
 - Mouse-wheel notches glide (eased in `pdfview.c`) on every platform.
 - Frame pacing relies on vsync (no software limiter during gestures); this is fine on macOS. On Linux
   without a compositor and on some Windows drivers, vsync may not throttle.

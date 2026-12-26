@@ -82,12 +82,20 @@ bool rs_pending(const Resampler *r) { return fabs(r->cx - r->ox) > 0.01 || fabs(
 double fc_tick(FrameClock *c, double now, double period) {
     double gap = now - c->last;
     c->last = now;
-    if (c->t <= 0 || gap > 0.05 || gap < 0) return c->t = now;   // first frame, or after an idle wait
-    double pred = c->t + period, err = now - pred;
+    if (c->t <= 0 || gap > 0.05 || gap < 0) {   // first frame, or after an idle wait
+        for (int i = 0; i < FC_GAPS; i++) c->gaps[i] = period;
+        return c->t = fmax(c->t, now);
+    }
+    c->gaps[c->head] = gap;
+    c->head = (c->head + 1) % FC_GAPS;
+    double step = 0;
+    for (int i = 0; i < FC_GAPS; i++) step += c->gaps[i] / FC_GAPS;
+    if (step > period * 0.75) step = period;   // one frame per refresh, or fewer
+    double pred = c->t + step, err = now - pred;
     if (err > period * 0.5) {   // late: refreshes went by without a frame (or the display runs slower)
-        pred += floor(err / period + 0.5) * period;
+        pred += floor(err / step + 0.5) * step;
         err = now - pred;
     }
-    if (err < -period * 2) return c->t = now;   // far ahead of real time: lost track
-    return c->t = pred + err * 0.1;   // in phase with the real start times on average
+    // in phase with the real start times on average; never far ahead of them, and never back
+    return c->t = fmax(c->t, fmin(pred + err * 0.1, now + period));
 }
