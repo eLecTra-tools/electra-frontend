@@ -1075,41 +1075,97 @@ static void draw_sidebar(Rectangle r) {
 
 /* ================================================================ library view */
 
+// Moves a tab along the bar; those it passes slide over to make room
+static void move_tab(int from, int to, float tab_w) {
+    int step = to > from ? 1 : -1;
+    for (int i = from; i != to; i += step) {
+        Tab t = A.tabs[i];
+        A.tabs[i] = A.tabs[i + step];
+        A.tabs[i].slide += step * tab_w;
+        A.tabs[i + step] = t;
+        if (A.active == i) A.active = i + step;
+        else if (A.active == i + step) A.active = i;
+    }
+}
+
+// The tab being dragged goes to the place nearest the pointer. Returns whether one is (its release
+// is not a click). The tab shown stays the same.
+static bool drag_tabs(Rectangle r, float tab_w) {
+    float mx = inp_mouse().x, first = r.x + 8;
+    for (int i = 0; i < A.ntabs; i++) A.tabs[i].slide *= expf(-GetFrameTime() * 18);
+    for (int i = 0; i < A.ntabs; i++) {
+        Tab *t = &A.tabs[i];
+        if (!t->held) continue;
+        if (!t->dragged && fabsf(mx - (first + i * tab_w + t->grab)) > 5) t->dragged = A.ntabs > 1;
+        bool dragged = t->dragged;
+        if (dragged) {
+            float x = fmaxf(0, fminf(mx - t->grab - first, (A.ntabs - 1) * tab_w));
+            int to = (int)roundf(x / tab_w);
+            if (to != i) move_tab(i, to, tab_w);
+            t = &A.tabs[to];
+            t->slide = x - to * tab_w;
+        }
+        if (!inp_down(MOUSE_BUTTON_LEFT)) t->held = t->dragged = false;   // it eases into its place
+        return dragged;
+    }
+    return false;
+}
+
+// One tab; returns whether to close it. still: a tab is being dragged, and only that happens
+static bool draw_tab(int i, Rectangle t, bool still) {
+    Tab *tab = &A.tabs[i];
+    bool active = i == A.active, hover = !still && ui_hover(t), close = false;
+    if (active || hover || tab->dragged) {
+        Color c = tab->dragged ? T.surface : active ? T.panel : T.sidebar;
+        ui_rounded(t, 0.3f, c);
+        DrawRectangleRec((Rectangle){ t.x, t.y + t.height / 2, t.width, t.height / 2 }, c);
+    }
+    if (active) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, T.accent);
+    if (hover) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        if (!tab->held) ui_tooltip(app_tab_path(tab));
+        if (inp_pressed(MOUSE_BUTTON_MIDDLE)) close = true;
+    }
+    int icon = ICON_DOC;
+    Color ic = T.accent;
+    if (tab->kind == TAB_COURSE) icon = ICON_COURSES;
+    else if (tab->kind != TAB_PDF) { icon = ICON_VIDEO; ic = T.teal; }
+    else if (!in_library(app_tab_path(tab))) { icon = ICON_SLIDES; ic = T.teal; }
+    if (tab->kind == TAB_LOADING && !tab->pending->failed)
+        ui_spinner((Vector2){ t.x + 17.5f, t.y + t.height / 2 }, 6, T.teal);
+    else ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
+    ui_text_in(active ? F.bold : F.ui, app_tab_title(tab), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
+               active ? T.text : T.muted);
+    char name[600];
+    snprintf(name, sizeof(name), "tab:%s", app_tab_title(tab));
+    if (still) {
+        ui_register("item", name, NULL, t, true);
+        return false;
+    }
+    Rectangle x = { t.x + t.width - 26, t.y + (t.height - 22) / 2, 22, 22 };
+    if (hover && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(x)) {
+        tab->held = true;
+        tab->grab = inp_mouse().x - t.x;
+    }
+    if (ui_clicked(t, name)) set_active(i);
+    if ((hover || active) && ui_icon_button(x, ICON_X, "Close tab", true)) close = true;
+    return close;
+}
+
 static void draw_tabs(Rectangle r) {
     DrawRectangleRec(r, T.bg);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
     float tw = fminf(230, (r.width - 16) / (float)A.ntabs);
-    int close_idx = -1;
-    for (int i = 0; i < A.ntabs; i++) {
-        Rectangle t = { r.x + 8 + i * tw, r.y + 6, tw - 4, r.height - 6 };
-        bool active = i == A.active, hover = ui_hover(t);
-        if (active || hover) {
-            Color c = active ? T.panel : T.sidebar;
-            ui_rounded(t, 0.3f, c);
-            DrawRectangleRec((Rectangle){ t.x, t.y + t.height / 2, t.width, t.height / 2 }, c);
+    bool dragging = drag_tabs(r, tw);
+    int close_idx = -1, on_top = -1;
+    for (int k = 0; k <= A.ntabs; k++) {   // the dragged tab last, over the others
+        int i = k < A.ntabs ? k : on_top;
+        if (i < 0) break;
+        if (k < A.ntabs && A.tabs[i].dragged) {
+            on_top = i;
+            continue;
         }
-        if (active) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, T.accent);
-        if (hover) {
-            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
-            ui_tooltip(app_tab_path(&A.tabs[i]));
-            if (inp_pressed(MOUSE_BUTTON_MIDDLE)) close_idx = i;
-        }
-        int icon = ICON_DOC;
-        Color ic = T.accent;
-        if (A.tabs[i].kind == TAB_COURSE) icon = ICON_COURSES;
-        else if (A.tabs[i].kind != TAB_PDF) { icon = ICON_VIDEO; ic = T.teal; }
-        else if (!in_library(app_tab_path(&A.tabs[i]))) { icon = ICON_SLIDES; ic = T.teal; }
-        if (A.tabs[i].kind == TAB_LOADING && !A.tabs[i].pending->failed)
-            ui_spinner((Vector2){ t.x + 17.5f, t.y + t.height / 2 }, 6, T.teal);
-        else ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
-        ui_text_in(active ? F.bold : F.ui, app_tab_title(&A.tabs[i]), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
-                   active ? T.text : T.muted);
-        char name[600];
-        snprintf(name, sizeof(name), "tab:%s", app_tab_title(&A.tabs[i]));
-        if (ui_clicked(t, name)) set_active(i);
-        if ((hover || active) &&
-            ui_icon_button((Rectangle){ t.x + t.width - 26, t.y + (t.height - 22) / 2, 22, 22 }, ICON_X, "Close tab", true))
-            close_idx = i;
+        if (draw_tab(i, (Rectangle){ r.x + 8 + i * tw + A.tabs[i].slide, r.y + 6, tw - 4, r.height - 6 }, dragging)) close_idx = i;
     }
     if (close_idx >= 0) app_close_tab(close_idx);
 }

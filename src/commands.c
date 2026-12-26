@@ -247,6 +247,10 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "view")) return OUT("%s", view_name());
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
+    if (!strncmp(key, "tab.", 4)) {   // the title of the nth tab in the bar, "" if none
+        int n = atoi(key + 4);
+        return OUT("%s", n >= 1 && n <= A.ntabs ? app_tab_title(&A.tabs[n - 1]) : "");
+    }
     if (!strcmp(key, "history")) return OUT("%d", A.nhist);
     if (!strcmp(key, "setup")) {   // the bundled electra's download
         static const char *st[] = { "none", "checking", "needed", "running", "failed", "ready" };

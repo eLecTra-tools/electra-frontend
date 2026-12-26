@@ -118,6 +118,52 @@ expect active.title == slides
 back
 expect active.title == notes
 
+# ---- dragging tabs: they change places, the one shown stays shown
+open polimi/online.pdf
+idle
+tab notes
+expect tabs == 3
+expect tab.1 == notes
+expect tab.2 == online
+expect tab.3 == slides
+drag 300 20 540 20
+frames 20
+expect tab.1 == online
+expect tab.2 == notes
+expect active.title == notes
+# another tab than the one shown, past both ends of the bar
+drag 300 20 1250 300
+frames 20
+expect tab.1 == notes
+expect tab.3 == online
+expect active.title == notes
+drag 760 20 5 20
+frames 20
+expect tab.1 == online
+expect tab.3 == slides
+expect active.title == notes
+# held halfway: it follows the pointer, over the others
+press 300 20
+move 420 20
+frames 3
+screenshot shot_tab_drag.png
+move 300 20
+release
+frames 20
+expect tab.1 == online
+expect active.title == notes
+# a press that hardly moves is a click
+drag 300 20 303 20
+expect active.title == online
+close
+tab notes
+expect tabs == 2
+expect tab.1 == notes
+expect tab.2 == slides
+back
+back
+expect active.title == notes
+
 # ---- built-in video player
 link "Play recording"
 idle 15

@@ -44,6 +44,11 @@ typedef struct {
     Rectangle zoom;
     bool zoom_on;            // shown
     bool zoom_pick;          // the user is dragging a new one over the picture
+    // the tab bar: dragging a tab moves it
+    bool held;               // the button went down on it...
+    bool dragged;            // ...and moved: it follows the pointer
+    float grab;              // where in the tab the pointer took it
+    float slide;             // how far it is drawn from its place, easing to 0
 } Tab;
 
 typedef struct {
