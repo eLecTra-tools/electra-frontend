@@ -215,9 +215,9 @@ static void state_json(SB *sb) {
     sb_json_str(sb, A.output);
     sb_puts(sb, ",\"electra\":");
     sb_json_str(sb, A.electra);
-    sb_printf(sb, ",\"force\":%s,\"force_latex\":%s,\"skip_latex\":%s,\"sequential\":%s,\"videos\":[",
+    sb_printf(sb, ",\"force\":%s,\"force_latex\":%s,\"skip_latex\":%s,\"sequential\":%s,\"denoise\":%s,\"videos\":[",
               A.opt_force ? "true" : "false", A.opt_force_latex ? "true" : "false", A.opt_skip_latex ? "true" : "false",
-              A.opt_sequential ? "true" : "false");
+              A.opt_sequential ? "true" : "false", A.opt_denoise ? "true" : "false");
     for (int i = 0; i < A.nvideos; i++) {
         if (i) sb_puts(sb, ",");
         sb_json_str(sb, A.videos[i]);
@@ -281,6 +281,7 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "library.path")) return OUT("%s", A.library);
     if (!strcmp(key, "library.count")) return OUT("%d", A.nlib);
     if (!strcmp(key, "toast")) return OUT("%s", GetTime() < A.toast_until ? A.toast : "");
+    if (!strcmp(key, "popup")) return OUT("%s", A.popup_title[0] ? A.popup : "");
     if (!strcmp(key, "tooltip")) return OUT("%s", ui_tooltip_text());
     if (!strcmp(key, "focus")) return OUT("%s", ui_focused_label());
     if (!strcmp(key, "widgets")) return OUT("%d", ui_widget_count());
@@ -295,6 +296,10 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "config.llm")) return OUT("%s", CFG.llm_cli);
     if (!strcmp(key, "config.llm_command")) return OUT("%s", CFG.llm_command);
     if (!strcmp(key, "config.llm_mode")) return OUT("%s", CFG.llm_mode);
+    if (!strcmp(key, "form.command")) {
+        app_command_preview(out, (size_t)len);
+        return true;
+    }
     if (!strcmp(key, "form.error")) return OUT("%s", A.form_error);
     if (!strcmp(key, "job.state")) return OUT("%s", job_state());
     if (!strcmp(key, "job.exit")) return OUT("%d", r->exit_code);
@@ -302,6 +307,7 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "job.failed")) return OUT("%d", runner_count(r, RV_FAILED));
     if (!strcmp(key, "job.videos")) return OUT("%d", r->nvideos);
     if (!strcmp(key, "courses.signed_in")) return OUT("%s", CO.signed_in ? "true" : "false");
+    if (!strcmp(key, "courses.signing_in")) return OUT("%s", CO.signing_in ? "true" : "false");
     if (!strcmp(key, "courses.need_sign_in")) return OUT("%s", CO.need_sign_in ? "true" : "false");
     if (!strcmp(key, "courses.loading")) return OUT("%s", CO.loading || CO.course_loading ? "true" : "false");
     if (!strcmp(key, "courses.error")) return OUT("%s", CO.open >= 0 ? CO.course_error : CO.error);
@@ -344,6 +350,8 @@ static bool state_value(const char *key, char *out, int len) {
             if (!strcmp(k, "seeking")) return OUT("%s", video_seeking(t->video) ? "true" : "false");
             if (!strcmp(k, "volume")) return OUT("%.2f", video_volume(t->video));
             if (!strcmp(k, "speed")) return OUT("%g", video_speed(t->video));
+            if (!strcmp(k, "voice")) return OUT("%d", video_voice(t->video));
+            if (!strcmp(k, "failed")) return OUT("%s", video_failed(t->video) ? "true" : "false");
             if (!strcmp(k, "buffering")) return OUT("%s", video_buffering(t->video) ? "true" : "false");
             {   // the network: seconds read ahead, waits for data, stalled connections, resumes
                 VDecStats st;
@@ -940,7 +948,8 @@ static int c_option(SB *out) {
     else if (!strcmp(n, "force-latex")) opt = &A.opt_force_latex;
     else if (!strcmp(n, "skip-latex")) opt = &A.opt_skip_latex;
     else if (!strcmp(n, "sequential")) opt = &A.opt_sequential;
-    if (!opt || (strcmp(arg(2), "on") && strcmp(arg(2), "off"))) return fail(out, "usage: option force|force-latex|skip-latex|sequential on|off");
+    else if (!strcmp(n, "denoise")) opt = &A.opt_denoise;
+    if (!opt || (strcmp(arg(2), "on") && strcmp(arg(2), "off"))) return fail(out, "usage: option force|force-latex|skip-latex|sequential|denoise on|off");
     *opt = !strcmp(arg(2), "on");
     return C_OK;
 }

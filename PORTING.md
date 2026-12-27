@@ -184,8 +184,12 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - `inp_mod()` accepts Cmd (Super) or Ctrl, so shortcuts work everywhere. But tooltips are written for
   macOS ("Cmd+\", "Cmd+["), and Super is reserved by most Linux desktops: show "Ctrl" off macOS.
 
+### Session — `src/session.c`
+- Portable C over raylib's window functions, except `rename` over an existing file (POSIX; Windows needs
+  `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING`). Wayland doesn't let an app place its window.
+
 ### Video playback — `src/vdec.c`, `src/video.c`, `src/vthumb.c`
-- FFmpeg (including libavfilter's `atempo` for playback speed) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
+- FFmpeg (including libavfilter's `atempo` for playback speed and the voice filters) and raylib audio are portable. Only software decoding is used everywhere; hardware decoding
   (VideoToolbox / VA-API / D3D11VA) is not wired up on any platform.
 - Seek bar previews (`vthumb.c`): FFmpeg and pthreads only, portable.
 - The zoomed region (experimental) uses a GLSL 330 fragment shader (bicubic, `video_draw_region`):

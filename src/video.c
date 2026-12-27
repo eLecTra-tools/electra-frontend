@@ -22,6 +22,7 @@ struct Video {
     unsigned char *rgba;
     double clock, last_t, duration;
     double speed;            // playback rate (the audio keeps its pitch)
+    int voice;               // VOICE_* filters
     bool need_frame;         // show the next decoded frame regardless of the clock (open/seek)
     bool buffering;          // a stream ran dry: the clock waits for data
     int stops;               // times it did
@@ -130,6 +131,7 @@ void video_replace_decoder(Video *v, VDec *dec, double t) {
     }
     if (vdec_duration(dec) > 0) v->duration = vdec_duration(dec);
     vdec_set_speed(dec, v->speed);
+    vdec_set_voice(dec, v->voice);
     video_seek(v, t);
 }
 
@@ -163,7 +165,8 @@ void video_update(Video *v) {
     // audio buffer can never freeze video presentation. A stream that runs dry waits until a few
     // seconds are buffered (one pause, not a stutter), sound and picture together.
     bool was = v->buffering;
-    v->buffering = playing && !v->need_frame && vdec_wait_for_data(v->dec, v->clock, v->buffering);
+    v->buffering = playing && !v->need_frame && (vdec_wait_for_data(v->dec, v->clock, v->buffering) ||
+                                                 (vdec_failed(v->dec) && vdec_starved(v->dec)));   // broken: until its new link
     if (v->buffering && !was) v->stops++;
     if (v->buffering != was) {
         pthread_mutex_lock(&audio_lock);
@@ -449,6 +452,13 @@ double video_speed(const Video *v) { return v->speed; }
 void video_set_speed(Video *v, double speed) {
     v->speed = speed < 0.5 ? 0.5 : (speed > 4 ? 4 : speed);
     vdec_set_speed(v->dec, v->speed);
+}
+
+int video_voice(const Video *v) { return v->voice; }
+
+void video_set_voice(Video *v, int filters) {
+    v->voice = filters;
+    vdec_set_voice(v->dec, filters);
 }
 
 float video_volume(const Video *v) {

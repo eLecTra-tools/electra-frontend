@@ -16,6 +16,7 @@ typedef struct {
     int stage;               // last pipeline stage reported, 0..RUN_STAGES
     int status;
     char label[256];         // latest human-readable step description
+    bool no_speech;          // failed because its audio holds no speech
 } RunVideo;
 
 typedef struct {

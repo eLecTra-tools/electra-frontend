@@ -72,7 +72,8 @@ install: $(TARGET)
 
 APP       := build/eLecTra.app
 BUNDLE_ID ?= org.electra.gui
-VERSION   ?= $(shell git log -1 --format=%cd --date=format:%Y.%m.%d 2>/dev/null || echo 1.0)
+# the latest release's number (packaging/release.sh gives the new one)
+VERSION   ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' | grep . || echo 0.0.0)
 ICONSET   := build/eLecTra.iconset
 
 # What a GitHub release offers (packaging/release.sh): a self-contained app in a disk image
@@ -122,6 +123,8 @@ VDEC_SRC    := tests/test_vdec.c src/vdec.c
 TEST_VIDEO  := build/test_video.mp4
 # video stored ~1 s ahead of its audio in the file, like real lecture recordings
 TEST_AHEAD  := build/test_video_ahead.mp4
+# a quiet tone in half of every second, over a hiss
+TEST_VOICE  := build/test_voice.mp4
 STREAM_SRC  := tests/test_stream.c src/vdec.c
 THUMB_SRC   := tests/test_thumb.c src/vthumb.c src/vdec.c
 # a 40 s lecture at about 60 kB/s, its index first (as Webex serves recordings), for test-stream
@@ -150,21 +153,26 @@ $(TEST_LECTURE): | build
 	    -t 40 -c:v libx264 -b:v 400k -maxrate 500k -bufsize 1000k -g 50 -pix_fmt yuv420p -c:a aac -b:a 64k \
 	    -movflags +faststart -shortest $@
 
+$(TEST_VOICE): | build
+	ffmpeg -v error -y -f lavfi -i testsrc2=size=160x120:rate=10 -f lavfi \
+	    -i "aevalsrc='0.08*sin(2*PI*440*t)*(1+0.5*sin(2*PI*5*t))*lt(mod(t,1),0.5)+0.01*(random(0)-0.5)':s=48000" \
+	    -t 10 -c:v libx264 -g 10 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $@
+
 $(TEST_AHEAD): | build
 	ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=32000 \
 	    -t 4 -c:v libx264 -g 100 -pix_fmt yuv420p -c:a aac -shortest -chunk_duration 1000000 $@
 
-test: build/test_core build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD)
+test: build/test_core build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 	./build/test_core $(CURDIR)/tests/fake_electra.sh
-	./build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD)
+	./build/test_vdec $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 
-test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
+test-asan: build/test_core_asan build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 	$(SAN_ENV) ./build/test_core_asan $(CURDIR)/tests/fake_electra.sh
-	$(SAN_ENV) ./build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD)
+	$(SAN_ENV) ./build/test_vdec_asan $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 
-test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
+test-tsan: build/test_core_tsan build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 	$(SAN_ENV) ./build/test_core_tsan $(CURDIR)/tests/fake_electra.sh
-	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD)
+	$(SAN_ENV) ./build/test_vdec_tsan $(TEST_VIDEO) $(TEST_AHEAD) $(TEST_VOICE)
 
 test-stream: build/test_stream build/test_thumb $(TEST_LECTURE)
 	tests/stream_tests.sh ./build/test_stream $(TEST_LECTURE) ./build/test_thumb
@@ -207,7 +215,15 @@ test-update-gui: $(TARGET) $(FIXTURES)
 	    ELECTRA_MATERIALS_DIR=$(CURDIR)/build/fixtures/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/update.ectl && \
 	    for i in 1 2 3 4 5 6 7 8 9 10; do [ -f $$d/replaced ] && break; sleep 0.3; done && [ -f $$d/replaced ] && echo "update: replaced on quitting"
 
-test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui
+# A stream that breaks and needs a sign-in to go on
+test-signin: $(TARGET) $(FIXTURES) $(TEST_LECTURE)
+	tests/signin_test.sh ./$(TARGET) $(TEST_LECTURE) build/fixtures
+
+# Quitting and starting again: what was open is back
+test-session: $(TARGET) $(FIXTURES)
+	tests/session_test.sh ./$(TARGET) build/fixtures
+
+test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui test-signin test-session
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -219,6 +235,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-signin test-session test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

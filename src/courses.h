@@ -97,7 +97,7 @@ void courses_shutdown(void);
 void courses_sign_in(void);
 void courses_sign_out(void);
 void courses_refresh(bool may_sign_in);   // the course list (a quiet refresh only when it is old)
-void courses_open(int i);                 // shows course i, reading it again unless it was just read
+void courses_open(int i, bool may_sign_in);                 // shows course i, reading it again unless it was just read
 void courses_close(void);                 // back to the course list
 void courses_reload(void);                // the open course's recordings again
 void courses_play(const Recording *r);
@@ -106,7 +106,12 @@ void courses_cancel_play(void);
 // Streams: `path` is the Webex playback address, which names the recording for good
 bool courses_is_stream(const char *path);
 void courses_reopen(const char *path, double seconds);      // a closed stream, from history
-void courses_reconnect(const char *path, double seconds);   // a broken stream: new link, same tab
+void courses_resume(const char *path, double seconds);      // the same, without opening the sign-in window
+// A broken stream: a new link for its tab. may_sign_in: when Webex asks for it, the sign-in window
+// opens; closed by the user, or without may_sign_in, CO.need_sign_in is set. False: not now, something
+// else is being opened or signed in to.
+bool courses_reconnect(const char *path, bool may_sign_in);
+void courses_cancel_reconnect(const char *path);   // its tab closes
 bool courses_reconnecting(const char *path);
 
 typedef struct {

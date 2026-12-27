@@ -27,12 +27,18 @@ typedef struct {
     char path[PATH_LEN];     // its Webex page, "" until known
     char error[512];
     bool failed;
+    // reopened with the last session: opened when its tab is shown, then left paused where it was
+    bool resume, paused;
+    double resume_at;        // seconds, -1: from the position remembered for it
+    Rectangle zoom;          // the zoomed region the video gets
+    bool zoom_on;
 } Pending;
 // A course's page (its recordings and materials) in a tab of its own
 typedef struct {
     int id;                  // the WeBeep course id
     char path[32];           // "course:<id>": what tabs and the history know it by
     char name[256];
+    bool quiet;              // reopened with the last session: read again without opening the sign-in window
 } CourseTab;
 typedef struct {
     int kind;
@@ -49,6 +55,11 @@ typedef struct {
     bool dragged;            // ...and moved: it follows the pointer
     float grab;              // where in the tab the pointer took it
     float slide;             // how far it is drawn from its place, easing to 0
+    // a stream that broke (its link expired, the network changed) and gets a new link
+    int retries;             // since it broke
+    double retry_at;         // when the next one is due
+    bool retry_asked;        // the last one could open the sign-in window
+    bool sign_in_declined;   // the user closed that window: only the tab's button opens it again
 } Tab;
 
 typedef struct {
@@ -72,7 +83,7 @@ typedef struct {
     char course[256], slides[PATH_LEN], output[PATH_LEN], electra[1024];
     char videos[RUN_MAX_VIDEOS][PATH_LEN];
     int nvideos;
-    bool opt_force, opt_force_latex, opt_skip_latex, opt_sequential;
+    bool opt_force, opt_force_latex, opt_skip_latex, opt_sequential, opt_denoise;
     char form_error[256];
     Rectangle slides_rect, output_rect;
     float videos_scroll, cards_scroll, log_scroll;
@@ -86,6 +97,8 @@ typedef struct {
     bool scrubbing;
     bool speed_menu;         // playback speed menu open
     double video_speed;      // last chosen playback speed; videos open at it
+    bool voice_menu;         // voice filters menu open
+    int voice;               // VOICE_* filters, of every video
     Rectangle last_zoom;     // (experimental) the region last zoomed, offered for the next video
     bool zoom_enhance;       // (experimental) the zoomed region with stretched contrast and sharpened
     bool find_open;          // the find bar of the document toolbar (Cmd+F)
@@ -94,6 +107,8 @@ typedef struct {
     float zoom_split;        // (experimental) the share of the width the video takes beside a zoomed region
     double scrub_time;
 
+    char popup_title[128];   // a message that stays until it is dismissed ("" none), over everything
+    char popup[1024];
     char toast[512];
     double toast_until;
     bool toast_error;
@@ -106,6 +121,7 @@ typedef struct {
 extern App A;
 
 void toast(bool error, const char *fmt, const char *arg);
+void app_popup(const char *title, const char *text);   // text: lines split at '\n'
 
 Tab *app_active_tab(void);
 const char *app_tab_title(const Tab *t);
@@ -116,6 +132,9 @@ const char *app_tab_path(const Tab *t);
 void app_set_library(const char *path);
 void app_scan_library(void);
 void app_save_settings(void);
+void app_config_file(char *out, int outlen, const char *name);   // a file in the config folder
+void app_command_preview(char *out, size_t outlen);   // the electra command the form would run
+void app_set_voice(int filters);   // VOICE_* (vdec.h), for every video from now on
 void app_set_video_speed(Video *v, double speed);   // also the speed new videos open at
 bool app_open(const char *path, int page, double seconds, bool remember);   // PDF or video
 void app_close_tab(int i);

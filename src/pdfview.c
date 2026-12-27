@@ -108,6 +108,8 @@ struct PdfDoc {
     float scroll_goal;
     bool fit;
     int pending_page;
+    bool has_place;          // place: to go to when next shown
+    PdfPlace place;
     int current;
     double zoom_changed;
     Rectangle view_area;     // where the document was drawn last frame (anchors toolbar/key zoom)
@@ -334,6 +336,23 @@ void pdf_set_scroll(PdfDoc *d, float scroll) {
     d->scroll = scroll;
     d->pending_page = -1;
     d->elastic = d->animating = false;
+}
+
+PdfPlace pdf_place(const PdfDoc *d) {
+    if (d->has_place) return d->place;   // not shown since
+    if (d->total_h <= 0) return (PdfPlace){ d->fit, d->zoom, d->pending_page > 0 ? d->pending_page : 0, 0, 0 };
+    int i = 0;
+    while (i + 1 < d->npages && d->offs[i + 1] <= d->scroll) i++;
+    return (PdfPlace){ d->fit, d->zoom, i, (d->scroll - d->offs[i]) / d->zoom, d->scroll_x / d->zoom };
+}
+
+void pdf_set_place(PdfDoc *d, PdfPlace p) {
+    if (p.page < 0 || p.page >= d->npages || !isfinite(p.y) || !isfinite(p.x)) p.page = 0, p.y = p.x = 0;
+    if (!(p.zoom >= MIN_ZOOM && p.zoom <= MAX_ZOOM)) p.fit = true;
+    d->place = p;
+    d->has_place = true;
+    d->fit = p.fit;
+    if (!p.fit) d->zoom = p.zoom;
 }
 
 int pdf_visible_links(const PdfDoc *d, PdfLinkInfo *out, int max) {
@@ -957,6 +976,12 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
     }
     layout(d);
 
+    if (d->has_place) {
+        d->has_place = false;
+        d->scroll = d->offs[d->place.page] + d->place.y * d->zoom;   // clamped below
+        d->scroll_x = d->place.x * d->zoom;
+        d->elastic = d->animating = false;
+    }
     if (d->pending_page >= 0) {
         int p = d->pending_page < d->npages ? d->pending_page : d->npages - 1;
         d->scroll = d->offs[p] - PAGE_PAD / 2;

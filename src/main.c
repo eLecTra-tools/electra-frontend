@@ -9,6 +9,7 @@
 #include "input.h"
 #include "links.h"
 #include "platform.h"
+#include "session.h"
 #include "setup.h"
 #include "update.h"
 #include "ui.h"
@@ -110,7 +111,7 @@ static void ellipsize_start(UIFont f, const char *s, float max_w, char *out, int
 
 /* ================================================================ settings */
 
-static void config_file(char *out, int outlen, const char *name) {
+void app_config_file(char *out, int outlen, const char *name) {
     char dir[PATH_LEN];
     plat_config_dir(dir, sizeof(dir));
     snprintf(out, outlen, "%s/%s", dir, name);
@@ -126,13 +127,13 @@ void app_save_settings(void) {
         mkdir(parent, 0755);
     }
     mkdir(dir, 0755);
-    config_file(path, sizeof(path), "gui.conf");
+    app_config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "w");
     if (!f) return;
     fprintf(f, "# eLecTra GUI settings\n");
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
-    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\nsidebar=%d\nvideo_speed=%g\n",
-            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.sidebar_open, A.video_speed);
+    fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\ndenoise=%d\nsidebar=%d\nvideo_speed=%g\nvoice=%d\n",
+            A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.opt_denoise, A.sidebar_open, A.video_speed, A.voice);
     fprintf(f, "zoom_enhance=%d\nzoom_split=%.3f\n", A.zoom_enhance, A.zoom_split);
     if (A.last_zoom.width > 0)
         fprintf(f, "zoom_region=%.5f,%.5f,%.5f,%.5f\n", A.last_zoom.x, A.last_zoom.y, A.last_zoom.width, A.last_zoom.height);
@@ -145,7 +146,7 @@ static void load_settings(void) {
     A.video_speed = 1;
     A.zoom_split = ZOOM_SPLIT;
     char path[PATH_LEN], line[PATH_LEN + 64];
-    config_file(path, sizeof(path), "gui.conf");
+    app_config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "r");
     if (f) {
         while (fgets(line, sizeof(line), f)) {
@@ -164,7 +165,9 @@ static void load_settings(void) {
             else if (!strcmp(k, "skip_latex")) A.opt_skip_latex = atoi(v);
             else if (!strcmp(k, "sequential")) A.opt_sequential = atoi(v);
             else if (!strcmp(k, "sidebar")) A.sidebar_open = atoi(v);
+            else if (!strcmp(k, "denoise")) A.opt_denoise = atoi(v);
             else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
+            else if (!strcmp(k, "voice")) A.voice = atoi(v) & (VOICE_NOISE | VOICE_LEVEL | VOICE_CLARITY);
             else if (!strcmp(k, "zoom_enhance")) A.zoom_enhance = atoi(v) != 0;
             else if (!strcmp(k, "zoom_split")) A.zoom_split = clamp_split((float)atof(v));
             else if (!strcmp(k, "zoom_region")) {
@@ -179,7 +182,7 @@ static void load_settings(void) {
     A.sidebar_w = A.sidebar_open ? SIDEBAR_W : 0;
 
     // the settings shared with electra (LLM, how course recordings and documents are read)
-    config_file(path, sizeof(path), "config");
+    app_config_file(path, sizeof(path), "config");
     config_load(&CFG, path);
     app_config_changed();
     // on-demand slides live in a temporary folder that is gone after a restart
@@ -191,7 +194,7 @@ static void load_settings(void) {
     }
 }
 
-void app_config_path(char *out, int outlen) { config_file(out, outlen, "config"); }
+void app_config_path(char *out, int outlen) { app_config_file(out, outlen, "config"); }
 
 void app_config_changed(void) {
     snprintf(A.llm, sizeof(A.llm), "%s", CFG.llm_cli[0] ? CFG.llm_cli : "not configured");
@@ -331,19 +334,21 @@ static void add_stream(StreamReady *s) {
         int other = -1;   // already playing in another tab: that one stays
         for (int k = 0; k < A.ntabs; k++)
             if (A.tabs[k].kind == TAB_VIDEO && !strcmp(video_path(A.tabs[k].video), s->path)) other = k;
-        bool active = A.active == j;
+        bool active = A.active == j, paused = A.tabs[j].pending->paused;
         if (other >= 0) {
             vdec_close(s->dec);
             app_close_tab(j);
             if (active) A.active = other > j ? other - 1 : other;
             return;
         }
-        free(A.tabs[j].pending);
-        A.tabs[j] = (Tab){ .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title) };
+        Pending *p = A.tabs[j].pending;
+        A.tabs[j] = (Tab){ .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title), .zoom = p->zoom, .zoom_on = p->zoom_on };
+        free(p);
         Video *v = A.tabs[j].video;
         video_set_speed(v, A.video_speed);
+        video_set_voice(v, A.voice);
         if (s->seconds > 0) video_seek(v, s->seconds);
-        if (active) {   // plays when it is in front, waits when another tab was chosen meanwhile
+        if (active && !paused) {   // plays when it is in front, waits when another tab was chosen meanwhile
             video_play(v);
             A.last_activity = GetTime();
         }
@@ -351,7 +356,7 @@ static void add_stream(StreamReady *s) {
     }
     int i = find_tab(s->path);
     if (s->replace) {
-        if (i >= 0 && A.tabs[i].kind == TAB_VIDEO) video_replace_decoder(A.tabs[i].video, s->dec, s->seconds);
+        if (i >= 0 && A.tabs[i].kind == TAB_VIDEO) video_replace_decoder(A.tabs[i].video, s->dec, video_time(A.tabs[i].video));
         else vdec_close(s->dec);
         return;
     }
@@ -365,6 +370,7 @@ static void add_stream(StreamReady *s) {
     } else {
         Tab t = { .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title) };
         video_set_speed(t.video, A.video_speed);
+        video_set_voice(t.video, A.voice);
         i = insert_tab(t);
     }
     A.active = i;
@@ -403,7 +409,8 @@ void app_open_course(int i) {
     }
     A.active = k;
     A.view = VIEW_LIBRARY;
-    courses_open(i);   // shown as saved when it was read moments ago
+    A.tabs[k].course->quiet = false;
+    courses_open(i, true);   // shown as saved when it was read moments ago
 }
 
 // Opens path (PDF or video) in a tab, jumping to page / seeking to seconds when >= 0
@@ -433,7 +440,10 @@ bool app_open(const char *path, int page, double seconds, bool remember) {
         }
         char err[512];
         Tab t = { .kind = is_video ? TAB_VIDEO : TAB_PDF };
-        if (is_video && (t.video = video_open(path, err, sizeof(err)))) video_set_speed(t.video, A.video_speed);
+        if (is_video && (t.video = video_open(path, err, sizeof(err)))) {
+            video_set_speed(t.video, A.video_speed);
+            video_set_voice(t.video, A.voice);
+        }
         else t.pdf = pdf_open(path, err, sizeof(err));
         if (!t.video && !t.pdf) {
             char msg[1024];
@@ -465,6 +475,7 @@ void app_close_tab(int i) {
         free(t->pending);
     } else {
         if (PG.boost == t->video) PG.boost = NULL;
+        courses_cancel_reconnect(video_path(t->video));
         save_stream_position(t->video);
         video_close(t->video);
     }
@@ -610,6 +621,7 @@ static int build_args(const char **args) {
     if (A.opt_force_latex) args[n++] = "-fl";
     if (A.opt_skip_latex) args[n++] = "--skip-latex";
     if (A.opt_sequential) args[n++] = "--sequential";
+    if (A.opt_denoise) args[n++] = "--denoise";
     args[n++] = "--";
     for (int i = 0; i < A.nvideos; i++) {
         make_abs(A.videos[i], job_videos[i], PATH_LEN);
@@ -638,7 +650,7 @@ static void append_quoted(char *out, size_t outlen, const char *s) {
     snprintf(out + len, outlen - len, "'");
 }
 
-static void command_preview(char *out, size_t outlen) {
+void app_command_preview(char *out, size_t outlen) {
     const char *args[RUN_MAX_VIDEOS + 16];
     int n = build_args(args);
     snprintf(out, outlen, "%s", A.electra);
@@ -788,6 +800,12 @@ static const double SPEEDS[] = { 1, 1.25, 1.5, 2, 3 };
 
 static void speed_label(double speed, char *out, int outlen) { snprintf(out, outlen, "%g\u00D7", speed); }   // "1.5×"
 
+void app_set_voice(int filters) {
+    A.voice = filters;
+    for (int i = 0; i < A.ntabs; i++) if (A.tabs[i].kind == TAB_VIDEO) video_set_voice(A.tabs[i].video, filters);
+    app_save_settings();
+}
+
 void app_set_video_speed(Video *v, double speed) {
     video_set_speed(v, speed);
     A.video_speed = video_speed(v);   // videos opened later start at the same speed
@@ -936,7 +954,7 @@ static void handle_shortcuts(void) {
                 if (c == '>') step_speed(v, 1);
                 if (c == '<') step_speed(v, -1);
             }
-            if (inp_key_pressed(KEY_ESCAPE)) A.speed_menu = false;
+            if (inp_key_pressed(KEY_ESCAPE)) A.speed_menu = A.voice_menu = false;
         }
     }
     if (text || !inp_mod()) return;
@@ -1377,12 +1395,17 @@ static void draw_loading(Rectangle tb, Rectangle view, Pending *p) {
     DrawRectangleRec(tb, T.panel);
     DrawRectangleRec((Rectangle){ tb.x, tb.y + tb.height - 1, tb.width, 1 }, T.border);
     float left = toolbar_left(tb);
-    ui_text_in(F.ui, p->failed ? "Not opened" : "Opening from Webex", (Rectangle){ left, tb.y, 300, tb.height }, 0, T.muted);
+    if (p->resume && !CO.opening[0]) {   // after any other recording being opened
+        p->resume = false;
+        courses_resume(p->key, p->resume_at >= 0 ? p->resume_at : courses_position(p->key, NULL));
+    }
+    bool waiting = p->resume || !p->failed || !strcmp(CO.opening, p->key);
+    ui_text_in(F.ui, !waiting ? "Not opened" : "Opening from Webex", (Rectangle){ left, tb.y, 300, tb.height }, 0, T.muted);
 
     DrawRectangleRec(view, BLACK);
     Vector2 c = { view.x + view.width / 2, view.y + view.height / 2 - 40 };
     Rectangle line = { view.x + 20, c.y + 44, view.width - 40, 26 };
-    if (!p->failed) {
+    if (waiting) {
         ui_spinner(c, 22, T.accent);
         ui_text_in(F.bold, p->title, line, 1, WHITE);
         char step[96];
@@ -1401,7 +1424,7 @@ static void draw_loading(Rectangle tb, Rectangle view, Pending *p) {
     float bw = 120, by = line.y + 66, bx = c.x - (again ? bw + 6 : bw / 2);
     if (again && ui_button((Rectangle){ bx, by, bw, 32 }, "Try again", BTN_PRIMARY, ICON_REFRESH)) {
         if (rec) courses_play(rec);
-        else courses_reopen(p->key, courses_position(p->key, NULL));
+        else courses_reopen(p->key, p->paused && p->resume_at >= 0 ? p->resume_at : courses_position(p->key, NULL));
         return;
     }
     if (ui_button((Rectangle){ again ? c.x + 6 : bx, by, bw, 32 }, "Close", BTN_SECONDARY, ICON_NONE)) app_close_tab(A.active);
@@ -1451,6 +1474,7 @@ static void sync_loading_tabs(char *msg) {
     if (A.ntabs == MAX_TABS) return;   // said when it is ready
     Pending *p = calloc(1, sizeof(*p));
     if (!p) return;
+    p->resume_at = -1;
     snprintf(p->key, sizeof(p->key), "%s", CO.opening);
     snprintf(p->title, sizeof(p->title), "%s", CO.opening_title);
     snprintf(p->path, sizeof(p->path), "%s", CO.opening_path);
@@ -1617,22 +1641,40 @@ static void draw_video(Rectangle view, Tab *tab) {
     float cy = bar.y + bar.height - 36;
     Rectangle speed_btn = { bar.x + bar.width - 190, cy, 58, 30 };
     Rectangle menu = { speed_btn.x + speed_btn.width / 2 - 40, speed_btn.y - 10 - NSPEEDS * 28 - 8, 80, NSPEEDS * 28 + 8 };
-    // a click outside the open speed menu only closes it
+    Rectangle voice_btn = { speed_btn.x - 116, cy, 34, 30 };
+    Rectangle voice_menu = { voice_btn.x + voice_btn.width / 2 - 160, bar.y + 6 - 178, 320, 178 };
+    // a click outside an open menu only closes it
     bool dismissed = false;
+    if (A.voice_menu && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(voice_menu) && !ui_hover(voice_btn)) {
+        A.voice_menu = false;
+        dismissed = true;
+    }
     if (A.speed_menu && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(menu) && !ui_hover(speed_btn)) {
         A.speed_menu = false;
         dismissed = true;
     }
-    bool show = !video_playing(v) || A.scrubbing || A.speed_menu || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
+    bool show = !video_playing(v) || A.scrubbing || A.speed_menu || A.voice_menu || ui_hover(bar) || GetTime() - A.last_activity < 2.5;
     if (!show && over) hide_cursor = true;   // like a video player: the pointer fades with the controls
 
-    bool reconnecting = courses_reconnecting(video_path(v));
-    if (video_seeking(v) || video_buffering(v) || reconnecting) {
+    bool reconnecting = courses_reconnecting(video_path(v)), failed = video_failed(v);
+    Rectangle sign_in_btn = { 0 };
+    if (failed && !reconnecting && CO.need_sign_in) {   // the user closed the sign-in window, or the video is paused
+        Vector2 c = { view.x + view.width / 2, view.y + (view.height - CONTROLS_H) / 2 };
+        Rectangle box = { c.x - 170, c.y - 48, 340, 96 };
+        ui_rounded(box, 0.15f, (Color){ 0, 0, 0, 190 });
+        ui_text_in(F.ui, "Your Polimi session has ended", (Rectangle){ box.x, box.y + 14, box.width, 22 }, 1, WHITE);
+        sign_in_btn = (Rectangle){ c.x - 60, box.y + 48, 120, 32 };
+        if (ui_button(sign_in_btn, "Sign in", BTN_PRIMARY, ICON_NONE)) {
+            tab->sign_in_declined = tab->retry_asked = false;
+            video_play(v);
+        }
+    } else if (video_seeking(v) || video_buffering(v) || reconnecting) {
         Vector2 c = { view.x + view.width / 2, view.y + (view.height - CONTROLS_H) / 2 };
         ui_circle(c, 30, (Color){ 0, 0, 0, 120 });
         ui_spinner(c, 18, WHITE);
         char what[48] = "";
-        if (reconnecting) snprintf(what, sizeof(what), "Reconnecting...");
+        if (reconnecting) snprintf(what, sizeof(what), CO.signing_in ? "Waiting for sign-in" : "Reconnecting...");
+        else if (failed) snprintf(what, sizeof(what), "Connection lost");   // tried again in a few seconds
         else if (video_buffering(v)) snprintf(what, sizeof(what), "Buffering %d%%", (int)(video_buffer_progress(v) * 100));
         if (what[0]) {
             Rectangle label = { c.x - 70, c.y + 38, 140, 22 };
@@ -1645,7 +1687,7 @@ static void draw_video(Rectangle view, Tab *tab) {
     if (tab->zoom_pick) zoom_pick(tab, video_picture_rect(v, main_area), view);
     else ZP.dragging = false;
     // a press on a button over the picture is the button's, not a play/pause (or a double-click skip)
-    picture_gestures(pic, v, dismissed || A.speed_menu || tab->zoom_pick || ui_hover(enhance_btn) || on_divider);
+    picture_gestures(pic, v, dismissed || A.speed_menu || A.voice_menu || tab->zoom_pick || ui_hover(enhance_btn) || ui_hover(sign_in_btn) || on_divider);
     draw_gesture_feedback(pic, v);
     if (!show) return;
 
@@ -1670,7 +1712,23 @@ static void draw_video(Rectangle view, Tab *tab) {
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
         ui_tooltip("Playback speed (< and >)");
     }
-    if (ui_clicked(speed_btn, "Playback speed")) A.speed_menu = !A.speed_menu;
+    if (ui_clicked(speed_btn, "Playback speed")) {
+        A.speed_menu = !A.speed_menu;
+        A.voice_menu = false;
+    }
+    if (video_has_audio(v)) {
+        bool over_voice = ui_hover(voice_btn);
+        if (over_voice || A.voice_menu) ui_rounded(voice_btn, 0.3f, (Color){ 255, 255, 255, A.voice_menu ? 46 : 26 });
+        ui_icon(ICON_SPARK, (Rectangle){ voice_btn.x + 8, voice_btn.y + 6, 18, 18 }, A.voice ? T.accent_hi : WHITE);
+        if (over_voice) {
+            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            if (!A.voice_menu) ui_tooltip(A.voice ? "Voice filters (on)" : "Voice filters");
+        }
+        if (ui_clicked(voice_btn, "Voice filters")) {
+            A.voice_menu = !A.voice_menu;
+            A.speed_menu = false;
+        }
+    } else A.voice_menu = false;
 
     if (skip_button((Rectangle){ speed_btn.x - 74, cy, 34, 30 }, -1)) skip(v, -SKIP_SECONDS);
     if (skip_button((Rectangle){ speed_btn.x - 38, cy, 34, 30 }, 1)) skip(v, SKIP_SECONDS);
@@ -1731,6 +1789,21 @@ static void draw_video(Rectangle view, Tab *tab) {
         ui_register("item", "seek preview", value, card, true);
     }
 
+    if (A.voice_menu) {
+        ui_panel(voice_menu, T.surface_hi, true);
+        static const struct { int flag; const char *label, *what; } FILTERS[] = {
+            { VOICE_NOISE, "Reduce noise", "Fans, hiss and hum in the background" },
+            { VOICE_LEVEL, "Even volume", "Brings up quiet speech, such as questions" },
+            { VOICE_CLARITY, "Clearer voice", "Less boom, crisper consonants" },
+        };
+        for (int i = 0; i < 3; i++) {
+            Rectangle it = { voice_menu.x + 14, voice_menu.y + 10 + i * 54, voice_menu.width - 28, 26 };
+            bool on = A.voice & FILTERS[i].flag;
+            if (ui_checkbox(it, FILTERS[i].label, &on)) app_set_voice(A.voice ^ FILTERS[i].flag);
+            ui_text(F.small, FILTERS[i].what, it.x + 28, it.y + 27, T.muted);
+        }
+    }
+
     if (A.speed_menu) {
         ui_panel(menu, T.surface_hi, true);
         for (int i = 0; i < NSPEEDS; i++) {
@@ -1778,7 +1851,8 @@ static void draw_library_view(Rectangle r) {
         draw_loading(tb, view, t->pending);
     } else if (t->kind == TAB_COURSE) {   // the course's page brings its own header
         int i = course_index(t->course->id);
-        if (i >= 0 && CO.open != i) courses_open(i);   // its recordings and files, as saved
+        if (i >= 0 && CO.open != i) courses_open(i, !t->course->quiet);   // its recordings and files, as saved
+        t->course->quiet = false;
         draw_course_tab((Rectangle){ r.x, y, r.width, r.y + r.height - y }, t->course);
     } else {
         draw_video_toolbar(tb, t);
@@ -1840,8 +1914,9 @@ static void draw_form(Rectangle c) {
     char lbl[64];
     snprintf(lbl, sizeof(lbl), "Lecture videos (%d)", A.nvideos);
     y = field_label(lbl, x, y);
-    draw_video_list((Rectangle){ x, y, w, 110 });
-    y += 116;
+    float list_h = fmaxf(54, fminf(110, c.height - 540));   // the rest of the form takes 540: a short window keeps its Start button
+    draw_video_list((Rectangle){ x, y, w, list_h });
+    y += list_h + 6;
     if (ui_button((Rectangle){ x, y, 140, 30 }, "Add videos...", BTN_SECONDARY, ICON_PLUS) && !plat_dialog_busy())
         plat_dialog_open(DLG_VIDEOS, "Select lecture videos", TAG_VIDEOS);
     if (A.nvideos && !busy && ui_button((Rectangle){ x + 148, y, 80, 30 }, "Clear", BTN_GHOST, ICON_NONE)) A.nvideos = 0;
@@ -1868,6 +1943,10 @@ static void draw_form(Rectangle c) {
     y += 28;
     ui_checkbox((Rectangle){ x, y, half - 8, 26 }, "Skip LaTeX", &A.opt_skip_latex);
     ui_checkbox((Rectangle){ x + half, y, half, 26 }, "Sequential", &A.opt_sequential);
+    y += 28;
+    Rectangle dn = { x, y, w, 26 };
+    ui_checkbox(dn, "Reduce background noise", &A.opt_denoise);
+    if (ui_hover(dn)) ui_tooltip("Before transcribing. Helps with a loud hiss or fan; leave it off for clean recordings");
     y += 36;
 
     y = field_label("electra command", x, y);
@@ -1876,7 +1955,7 @@ static void draw_form(Rectangle c) {
 
     // Command preview, wrapped by width
     char cmd[8192];
-    command_preview(cmd, sizeof(cmd));
+    app_command_preview(cmd, sizeof(cmd));
     Rectangle pv = { x, y, w, 50 };
     ui_rounded(pv, 0.15f, T.page_bg);
     {
@@ -2171,6 +2250,63 @@ static void draw_toast(void) {
     ui_text_in(F.ui, A.toast, (Rectangle){ r.x + 30, r.y, r.width - 42, r.height }, 0, ColorAlpha(T.text, alpha));
 }
 
+void app_popup(const char *title, const char *text) {
+    snprintf(A.popup_title, sizeof(A.popup_title), "%s", title);
+    snprintf(A.popup, sizeof(A.popup), "%s", text);
+}
+
+static void draw_popup(void) {
+    if (!A.popup_title[0]) return;
+    Rectangle screen = { 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
+    DrawRectangleRec(screen, (Color){ 0, 0, 0, 140 });
+    ui_tooltip("");   // none of what is behind it
+    ui_set_cursor(MOUSE_CURSOR_DEFAULT);
+    ui_clicked(screen, NULL);   // drawn last, it owns the presses: nothing behind it is clicked
+    int lines = 1;
+    for (const char *p = A.popup; *p; p++) lines += *p == '\n';
+    const float w = fminf(480, screen.width - 40), h = 122 + lines * 20;
+    Rectangle box = { (screen.width - w) / 2, (screen.height - h) / 2, w, h };
+    ui_rounded((Rectangle){ box.x - 1, box.y - 1, box.width + 2, box.height + 2 }, 0.08f, T.border);
+    ui_rounded(box, 0.08f, T.panel);
+    ui_text(F.title, A.popup_title, box.x + 22, box.y + 18, T.text);
+    float y = box.y + 54;
+    for (const char *p = A.popup; p;) {
+        const char *nl = strchr(p, '\n');
+        char line[512];
+        snprintf(line, sizeof(line), "%.*s", nl ? (int)(nl - p) : (int)strlen(p), p);
+        ui_text_in(F.ui, line, (Rectangle){ box.x + 22, y, w - 44, 20 }, 0, T.muted);
+        y += 20;
+        p = nl ? nl + 1 : NULL;
+    }
+    bool ok = ui_button((Rectangle){ box.x + w - 22 - 90, box.y + h - 50, 90, 32 }, "OK", BTN_PRIMARY, ICON_NONE);
+    if (ok || inp_key_pressed(KEY_ENTER) || inp_key_pressed(KEY_ESCAPE)) A.popup_title[0] = '\0';
+}
+
+// Recordings whose audio holds no speech: said in a message that stays, as the job may take long
+static void report_no_speech(void) {
+    static char told[1024];
+    static int count;
+    int n = 0;
+    for (int i = 0; i < A.run.nvideos; i++) n += A.run.videos[i].no_speech;
+    if (n == count) return;
+    bool more = n > count;
+    count = n;
+    if (!more) return;   // a new job began
+    told[0] = '\0';
+    int shown = 0;
+    for (int i = 0; i < A.run.nvideos; i++) {
+        if (!A.run.videos[i].no_speech) continue;
+        size_t len = strlen(told);
+        if (shown++ < 5) snprintf(told + len, sizeof(told) - len, "%.120s\n", A.run.videos[i].base);
+    }
+    size_t len = strlen(told);
+    if (n > 5) snprintf(told + len, sizeof(told) - len, "and %d more\n", n - 5);
+    len = strlen(told);
+    snprintf(told + len, sizeof(told) - len, "\nWhisper found nothing to write down, in three attempts.\nCheck that %s sound, and that %s.",
+             n == 1 ? "the recording has" : "the recordings have", n == 1 ? "it is the right one" : "they are the right ones");
+    app_popup(n == 1 ? "No speech in this recording" : "No speech in these recordings", told);
+}
+
 static void update_window_title(void) {
     Tab *t = app_active_tab();
     char title[600];
@@ -2214,6 +2350,32 @@ static void add_course_recording(const char *file, const char *course) {
     toast(false, "Ready to transcribe: %s", base_name(file));
 }
 
+// A stream that broke gets a new link by itself. When that takes a sign-in, its window opens if the
+// video is being watched (playing); one the user closed stays closed until they ask for it.
+static void reconnect_stream(Tab *t) {
+    if (!video_failed(t->video)) {
+        t->retries = 0;
+        t->retry_at = 0;
+        t->retry_asked = t->sign_in_declined = false;
+        return;
+    }
+    const char *path = video_path(t->video);
+    if (courses_reconnecting(path)) return;
+    bool playing = video_playing(t->video);
+    if (t->retries && CO.need_sign_in) {   // the last try ended at a sign-in page
+        if (t->retry_asked) t->sign_in_declined = true;
+        t->retry_at = 0;   // at once, when they have
+        if (t->sign_in_declined || !playing) return;   // until the user signs in (anywhere), or plays it
+    } else if (GetTime() < t->retry_at) {
+        return;
+    }
+    bool ask = playing && !t->sign_in_declined;
+    if (!courses_reconnect(path, ask)) return;
+    t->retry_asked = ask;
+    t->retry_at = GetTime() + fmin(30, 5 << (t->retries < 3 ? t->retries : 3));
+    t->retries++;
+}
+
 static void poll_courses(void) {
     courses_poll();
     StreamReady s;
@@ -2234,8 +2396,6 @@ static void poll_courses(void) {
     }
 
     static double last_save;
-    static char retried[PATH_LEN];   // one new link per failure, not one per frame
-    static double retried_at;
     bool save = GetTime() - last_save > 10;
     for (int i = 0; i < A.ntabs; i++) {
         if (A.tabs[i].kind != TAB_VIDEO) continue;
@@ -2243,11 +2403,7 @@ static void poll_courses(void) {
         const char *path = video_path(v);
         if (!courses_is_stream(path)) continue;
         if (save && video_playing(v)) save_stream_position(v);
-        if (video_failed(v) && !courses_reconnecting(path) && (strcmp(retried, path) != 0 || GetTime() - retried_at > 30)) {
-            snprintf(retried, sizeof(retried), "%s", path);
-            retried_at = GetTime();
-            courses_reconnect(path, video_time(v));
-        }
+        reconnect_stream(&A.tabs[i]);
     }
     if (save) last_save = GetTime();
 }
@@ -2272,6 +2428,7 @@ static void app_frame(bool live) {
     if (sc.x != 0 || sc.y != 0 || inp_magnify() != 0 || inp_scroll_active()) last_motion = GetTime();
 
     runner_poll(&A.run);
+    report_no_speech();
     if (A.was_running && !A.run.running) on_job_finished();
     A.was_running = A.run.running;
     handle_dialog_result();
@@ -2323,6 +2480,7 @@ static void app_frame(bool live) {
     if (A.sidebar_w > 0.5f) draw_sidebar((Rectangle){ A.sidebar_w - SIDEBAR_W, 0, SIDEBAR_W, H - sh });
     if (statusbar) draw_statusbar((Rectangle){ 0, H - sh, W, sh });
     draw_toast();
+    draw_popup();
 
     ui_end_frame();
     if (hide_cursor != IsCursorHidden()) hide_cursor ? HideCursor() : ShowCursor();
@@ -2332,6 +2490,18 @@ static void live_resize_frame(void) {
     app_frame(true);
     rlDrawRenderBatchActive();
     SwapScreenBuffer();   // present without polling events: AppKit is in the middle of handling them
+}
+
+// Where the window was, if that is still on a screen (its title bar in reach); no larger than the screen
+static void place_window(int x, int y, int w, int h) {
+    for (int m = 0; m < GetMonitorCount(); m++) {
+        Vector2 at = GetMonitorPosition(m);
+        int mw = GetMonitorWidth(m), mh = GetMonitorHeight(m);
+        if (x + w / 2 < at.x || x + w / 2 >= at.x + mw || y < at.y || y > at.y + mh - 60) continue;
+        if (w > mw || h > mh) SetWindowSize(w < mw ? w : mw, h < mh ? h : mh);
+        SetWindowPosition(x, y);
+        return;
+    }
 }
 
 int main(int argc, char **argv) {
@@ -2388,8 +2558,11 @@ int main(int argc, char **argv) {
     SetTraceLogLevel(getenv("ELECTRA_GUI_DEBUG") ? LOG_INFO : LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
     plat_accept_opened_files();   // before the window: files given at launch come during its creation
-    InitWindow(1320, 840, "eLecTra");
+    int wx, wy, ww = 1320, wh = 840;
+    bool placed = session_window(&wx, &wy, &ww, &wh);
+    InitWindow(ww, wh, "eLecTra");
     SetWindowMinSize(980, 720);
+    if (placed) place_window(wx, wy, ww, wh);
     plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
     Image icon = ui_app_icon(512);
     plat_set_app_icon(icon);
@@ -2405,11 +2578,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     char conf[PATH_LEN];
-    config_file(conf, sizeof(conf), "gui.conf");
+    app_config_file(conf, sizeof(conf), "gui.conf");
     if (setup_bundled()[0] && !FileExists(conf)) A.view = VIEW_NEW;   // first use: where the download is offered
     load_settings();
     app_scan_library();
     courses_init();
+    session_restore();
     if (open_path) {
         if (DirectoryExists(open_path)) app_set_library(open_path);
         else {
@@ -2426,6 +2600,7 @@ int main(int argc, char **argv) {
     while (!quit && !WindowShouldClose()) {
         double start = GetTime();
         app_frame(false);
+        session_autosave();
         quit = cmd_frame_end() || update_restart;
         if (screenshot && ++frame == screenshot_frames) {
             rlDrawRenderBatchActive();   // the last draws are still batched; flush them into the framebuffer
@@ -2446,6 +2621,7 @@ int main(int argc, char **argv) {
 
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
     app_save_settings();
+    session_save();
     while (A.ntabs) app_close_tab(A.ntabs - 1);   // also saves the streams' positions
     plat_keep_awake(AWAKE_NONE);
     courses_shutdown();

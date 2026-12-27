@@ -508,7 +508,9 @@ static int task;
 static bool task_sign_in;
 static double fake_at;
 static char *fake_result;
+static char fake_file[2100];     // the answer to a request that may sign in, while its pretended window is open
 static WebState fake_state;
+static char fake_url[2100];
 
 static void fake_answer(int kind, const char *url, const char *arg) {
     char file[2100], name[256] = "";
@@ -519,6 +521,7 @@ static void fake_answer(int kind, const char *url, const char *arg) {
     else if (kind == T_RECMAN) snprintf(name, sizeof(name), "recman-%s.tsv", last ? last + 1 : "");
     else snprintf(name, sizeof(name), "stream-%s.tsv", last ? last + 1 : "");
     snprintf(file, sizeof(file), "%s/%s", fake_dir, name);
+    fake_file[0] = '\0';
     char *text = read_file(file);
     fake_at = now_s() + 0.3;
     if (!text) {
@@ -530,7 +533,18 @@ static void fake_answer(int kind, const char *url, const char *arg) {
     }
     size_t n = strlen(text);
     while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) text[--n] = '\0';
-    if (!strcmp(text, "SIGN-IN")) {
+    if (!strcmp(text, "WINDOW") && task_sign_in) {   // the sign-in window opens, until the file holds something else
+        free(text);
+        COPY(fake_file, file);
+        return;
+    }
+    if (!strcmp(text, "CANCELLED")) {   // the user closed it
+        free(text);
+        fake_state = WEB_FAILED;
+        fake_result = strdup(WEB_CANCELLED);
+        return;
+    }
+    if (!strcmp(text, "SIGN-IN") || !strcmp(text, "WINDOW")) {
         fake_state = WEB_SIGN_IN;
         free(text);
         fake_result = strdup("Sign-in needed");
@@ -540,7 +554,7 @@ static void fake_answer(int kind, const char *url, const char *arg) {
     if (kind == T_STREAM) {   // the MP4 link is a file next to the fixtures
         char *f[7], line[4096];
         COPY(line, text);
-        if (split(line, f, 7) == 7 && f[1][0] != '/') {
+        if (split(line, f, 7) == 7 && f[1][0] != '/' && !strstr(f[1], "://")) {
             char out[8192];
             snprintf(out, sizeof(out), "%s\t%s/%s\t%s\t%s\t%s\t%s\t%s", f[0], fake_dir, f[1], f[2], f[3], f[4], f[5], f[6]);
             free(text);
@@ -554,6 +568,7 @@ static bool task_start(int kind, const char *url, const char *want, const char *
     task = kind;
     task_sign_in = may_sign_in;
     if (fake_dir) {
+        snprintf(fake_url, sizeof(fake_url), "%s", url ? url : "");
         fake_answer(kind, url, arg);
         return true;
     }
@@ -566,6 +581,13 @@ static WebState task_poll(char **result) {
     if (!task) return WEB_IDLE;
     if (fake_dir) {
         if (now_s() < fake_at) return WEB_BUSY;
+        if (fake_file[0]) {   // the pretended sign-in window: has the test closed it?
+            char *text = read_file(fake_file);
+            bool open = !text || !strncmp(text, "WINDOW", 6);
+            free(text);
+            if (!open) fake_answer(task, fake_url, NULL);
+            return WEB_BUSY;
+        }
         *result = fake_result;
         fake_result = NULL;
         return fake_state;
@@ -574,6 +596,7 @@ static WebState task_poll(char **result) {
 }
 
 static void task_cancel(void) {
+    fake_file[0] = '\0';
     if (!task) return;
     if (fake_dir) {
         free(fake_result);
@@ -986,7 +1009,7 @@ static void got_result(int kind, WebState st, char *res) {
         }
         if (op.kind == OP_PLAY || op.kind == OP_STREAM) {
             stop_opening();
-            say("%s", op.fetch ? "Sign in to transcribe recordings" : "Sign in to play recordings");
+            if (!op.replace) say("%s", op.fetch ? "Sign in to transcribe recordings" : "Sign in to play recordings");
         }
         op_end();
         return;
@@ -1073,7 +1096,8 @@ static void got_result(int kind, WebState st, char *res) {
             op.from_cache = false;
             op_step();
         } else {
-            say("Webex: %s", res && res[0] ? res : "no answer");
+            if (op.replace) CO.need_sign_in = res && !strcmp(res, WEB_CANCELLED);
+            else say("Webex: %s", res && res[0] ? res : "no answer");
             stop_opening();
             op_end();
         }
@@ -1740,7 +1764,7 @@ void courses_init(void) {
 }
 
 void courses_poll(void) {
-    CO.signing_in = !fake_dir && web_signing_in();
+    CO.signing_in = fake_dir ? fake_file[0] != 0 : web_signing_in();
     if (task) {
         char *res = NULL;
         WebState st = task_poll(&res);
@@ -1753,7 +1777,7 @@ void courses_poll(void) {
     }
     poll_downloads();
     if (opener && atomic_load(&opener->done) && !opener->dec) {
-        say("Cannot play the recording: %s", opener->err);
+        if (!opener->info.replace) say("Cannot play the recording: %s", opener->err);
         CO.opening[0] = '\0';
         opener_abandon();
     }
@@ -1815,7 +1839,11 @@ void courses_sign_out(void) {
     npositions = nkeep;
 }
 
-void courses_open(int i) {
+static void reload(bool may_sign_in) {
+    if (CO.open >= 0) op_start((Op){ .kind = OP_COURSE, .may_sign_in = may_sign_in });
+}
+
+void courses_open(int i, bool may_sign_in) {
     if (i < 0 || i >= CO.ncourses) return;
     if (CO.open != i) {
         // another course's page being read would land in this one's place (tabs switch directly)
@@ -1831,13 +1859,10 @@ void courses_open(int i) {
     }
     long long age = (long long)time(NULL) - CO.updated;
     if (CO.updated && age >= 0 && age < PAGE_FRESH) return;   // read moments ago: shown as saved
-    courses_reload();
+    reload(may_sign_in);
 }
 
-void courses_reload(void) {
-    if (CO.open < 0) return;
-    op_start((Op){ .kind = OP_COURSE, .may_sign_in = true });
-}
+void courses_reload(void) { reload(true); }
 
 void courses_close(void) {
     if (op.kind == OP_COURSE) {
@@ -1872,8 +1897,8 @@ bool courses_is_stream(const char *path) {
     return strstr(path, ".webex.com/recordingservice/") || (fake_dir && !strncmp(path, "fake://", 7));
 }
 
-static void stream_op(const char *path, double seconds, bool replace) {
-    Op o = { .kind = OP_STREAM, .may_sign_in = !replace, .seconds = seconds, .replace = replace };
+static void stream_op(const char *path, double seconds, bool replace, bool may_sign_in) {
+    Op o = { .kind = OP_STREAM, .may_sign_in = may_sign_in, .seconds = seconds, .replace = replace };
     COPY(o.path, path);
     if (op.kind == OP_STREAM && !strcmp(op.path, path)) return;
     if (!replace) {   // opening it for a tab: whatever else was opening stops
@@ -1885,8 +1910,24 @@ static void stream_op(const char *path, double seconds, bool replace) {
     op_start(o);
 }
 
-void courses_reopen(const char *path, double seconds) { stream_op(path, seconds, false); }
-void courses_reconnect(const char *path, double seconds) { stream_op(path, seconds, true); }
+void courses_reopen(const char *path, double seconds) { stream_op(path, seconds, false, true); }
+void courses_resume(const char *path, double seconds) { stream_op(path, seconds, false, false); }
+
+bool courses_reconnect(const char *path, bool may_sign_in) {
+    // not over a sign-in under way (its window would close), nor another recording being opened
+    if (CO.signing_in || opener || op.kind == OP_PLAY || op.kind == OP_STREAM) return false;
+    CO.need_sign_in = false;   // this will tell
+    stream_op(path, 0, true, may_sign_in);
+    return true;
+}
+
+void courses_cancel_reconnect(const char *path) {
+    if (op.kind == OP_STREAM && op.replace && !strcmp(op.path, path)) {
+        task_cancel();
+        op_end();
+    }
+    if (opener && opener->info.replace && !strcmp(opener->info.path, path)) opener_abandon();
+}
 
 bool courses_reconnecting(const char *path) {
     return (op.kind == OP_STREAM && op.replace && !strcmp(op.path, path)) ||

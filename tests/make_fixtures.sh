@@ -59,6 +59,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"
 for v in "${videos[@]}"; do
     b="$(basename "${v%.*}")"
+    if [[ "$b" == silent* ]]; then
+        echo "[$b] >>> [2/5] Transcribing..."
+        echo "[$b] >>> [2/5] No speech found, trying again (temperature 0.6)..."
+        echo "[$b] Error: no speech found in the audio" >&2
+        echo "Error: Transcription failed for '$v' (exit code: 1)" >&2
+        failed=1
+        continue
+    fi
     for s in "1/5] Converting to WAV" "2/5] Transcribing" "3/5] Building prompt" "4/5] Generating LaTeX" "5/5] Compiling and validating PDF"; do
         echo "[$b] >>> [$s..."
         sleep 0.2
@@ -67,8 +75,10 @@ for v in "${videos[@]}"; do
     echo "[$b] Successfully compiled: $out/$b.pdf"
 done
 echo "Done: ${#videos[@]} lectures"
+exit ${failed:-0}
 EOF
 chmod +x fake_electra.sh
+cp lecture.mp4 silent.mp4
 
 # Answers for the Courses view (ELECTRA_FAKE_POLIMI=<this folder>/polimi): what the scripts run in
 # WeBeep, RecMan and Webex return. The "MP4 link" of a stream is a file in the folder.

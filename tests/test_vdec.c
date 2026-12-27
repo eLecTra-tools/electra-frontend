@@ -183,6 +183,52 @@ static void test_speed(const char *path) {
     free(buf);
 }
 
+static double rms(const float *buf, int from, int to) {
+    double sum = 0;
+    for (int i = from; i < to; i++) sum += buf[i * 2] * buf[i * 2];
+    return sqrt(sum / (to - from));
+}
+
+// The voice filters, on a file whose sound is half a second of tone ("speech", quiet) in every second,
+// over a hiss. The clock keeps following the media, also with a speed, and while they change.
+static void test_voice(const char *path) {
+    const int rate = 48000, n = 3 * rate;
+    float *buf = malloc(sizeof(float) * 2 * n);
+    double hiss[2], tone[2], c0, c1;
+    static const int sets[] = { 0, VOICE_NOISE, VOICE_LEVEL, VOICE_CLARITY, VOICE_NOISE | VOICE_LEVEL | VOICE_CLARITY };
+    for (int k = 0; k < 5; k++) {
+        char err[256];
+        VDec *d = vdec_open(path, rate, err, sizeof(err));
+        CHECK(d != NULL);
+        if (!d) break;
+        vdec_set_voice(d, sets[k]);
+        CHECK(read_out(d, buf, n) == n);
+        for (int i = 0; i < n * 2; i++) if (!(fabsf(buf[i]) <= 1)) { CHECK(!"no clipping"); break; }
+        double h = rms(buf, (int)(2.62 * rate), (int)(2.9 * rate)), t = rms(buf, (int)(2.12 * rate), (int)(2.4 * rate));
+        if (k == 0) hiss[0] = h, tone[0] = t;
+        hiss[1] = h, tone[1] = t;
+        if (sets[k] == VOICE_NOISE) {
+            CHECK(hiss[1] < hiss[0] * 0.5);
+            CHECK(tone[1] > tone[0] * 0.7);
+        }
+        if (sets[k] == VOICE_LEVEL) CHECK(tone[1] > tone[0] * 2);
+        // other filters and another speed while playing: the media still goes by at that speed
+        vdec_set_voice(d, sets[(k + 1) % 5]);
+        vdec_set_speed(d, k % 2 ? 2 : 1);
+        read_out(d, buf, rate / 5);
+        bool ok = vdec_audio_clock(d, &c0);
+        int got = read_out(d, buf, rate);
+        ok = ok && vdec_audio_clock(d, &c1);
+        CHECK(ok && got == rate && fabs((c1 - c0) - (k % 2 ? 2 : 1)) < 0.12);
+        if (!ok || fabs((c1 - c0) - (k % 2 ? 2 : 1)) >= 0.12) printf("  voice %d: advanced %.3f\n", sets[k], c1 - c0);
+        vdec_seek(d, 1.0);
+        CHECK(read_out(d, buf, rate / 2) == rate / 2);   // the filters start again after a seek
+        CHECK(vdec_audio_clock(d, &c0) && fabs(c0 - 1.5 * 1 - (k % 2 ? 0.5 : 0)) < 0.15);
+        vdec_close(d);
+    }
+    free(buf);
+}
+
 // Closing while the decoder thread is blocked on full buffers must not hang
 static void test_close_while_blocked(const char *path) {
     char err[256];
@@ -209,6 +255,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     test_errors();
+    if (argc > 2) test_voice(argv[--argc]);   // the last one
     for (int i = 1; i < argc; i++) {
         test_playback(argv[i]);
         test_audio_master(argv[i]);

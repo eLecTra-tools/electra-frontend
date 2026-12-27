@@ -44,6 +44,18 @@ typedef struct {
     int cap, head, count;
 } PacketQueue;
 
+// How loud the background noise is: the quietest 1% of the last half minute, in 20 ms windows (the
+// pauses between words), digital silence left out
+#define NF_WINDOWS 1500
+#define NF_BINS 80           // 1 dB each, from -80 dB
+typedef struct {
+    double sum, low;         // the window so far; the low-pass whose rest is the sound above ~80 Hz
+    int n;
+    signed char last[NF_WINDOWS];   // bins of the latest windows, -1 left out
+    int at, bins[NF_BINS], count;
+    double set;              // the level the filter was told
+} NoiseLevel;
+
 struct VDec {
     char *url;
     VSource *source;         // for seek bar previews
@@ -95,15 +107,18 @@ struct VDec {
     int ring_cap, ring_head, ring_count;
     double ring_end;         // pts just after the last buffered sample
     double speed;            // playback rate set by the consumer
+    int voice;               // VOICE_* set by the consumer
     bool stretch_reset;      // buffered audio was dropped (seek): restart the tempo filter
     double stretch_lag;      // media seconds taken from the ring but not played yet
 
-    // Tempo filter (FFmpeg's atempo: faster without raising the pitch), used only by the thread
-    // reading audio, from the first time the speed is not 1
+    // Voice filters, then the tempo filter (FFmpeg's atempo: faster without raising the pitch), used
+    // only by the thread reading audio, while there are voice filters or once the speed is not 1
     AVFilterGraph *graph;
     AVFilterContext *src, *tempo, *sink;
     AVFrame *st_frame;
     double st_speed;         // tempo the filter runs at
+    int st_voice;            // voice filters in the graph
+    NoiseLevel noise;        // measured while noise is reduced; kept over seeks
     float *st_buf;           // filtered samples not handed out yet
     int st_cap, st_len, st_pos;
     double st_in, st_out;    // media samples fed in / played out since the filter started
@@ -818,6 +833,42 @@ static int ring_read(VDec *d, float *out, int frames) {
     return n;
 }
 
+static void noise_measure(NoiseLevel *m, const float *s, int frames, int rate) {
+    double k = 1 - exp(-2 * M_PI * 80 / rate);
+    for (int i = 0; i < frames; i++) {
+        double x = (s[i * 2] + s[i * 2 + 1]) / 2;
+        m->low += (x - m->low) * k;
+        m->sum += (x - m->low) * (x - m->low);
+        if (++m->n < rate / 50) continue;
+        int bin = (int)floor(10 * log10(m->sum / m->n + 1e-12)) + 80;
+        m->sum = 0;
+        m->n = 0;
+        if (bin < 0) continue;   // digital silence says nothing about the noise
+        if (bin >= NF_BINS) bin = NF_BINS - 1;
+        if (m->count == NF_WINDOWS) m->bins[(int)m->last[m->at]]--;
+        else m->count++;
+        m->last[m->at] = (signed char)bin;
+        m->bins[bin]++;
+        m->at = (m->at + 1) % NF_WINDOWS;
+    }
+}
+
+// The noise floor for afftdn, in dB: 6 above the noise's level removes it whole and leaves the voice
+static double noise_level(const NoiseLevel *m) {
+    if (m->count < 50) return -80;   // the first second: nothing is removed yet
+    int seen = 0, bin = 0;
+    for (; bin < NF_BINS - 1 && (seen += m->bins[bin]) * 100 <= m->count; bin++) {}
+    return fmin(-20, bin + 0.5 - 80 + 6);
+}
+
+static void noise_follow(VDec *d) {
+    double nf = noise_level(&d->noise);
+    if (fabs(nf - d->noise.set) < 1) return;
+    char arg[32];
+    snprintf(arg, sizeof(arg), "%.1f", nf);
+    if (avfilter_graph_send_command(d->graph, "noise", "nf", arg, NULL, 0, 0) >= 0) d->noise.set = nf;
+}
+
 static void stretch_free(VDec *d) {
     avfilter_graph_free(&d->graph);
     d->src = d->tempo = d->sink = NULL;
@@ -825,8 +876,18 @@ static void stretch_free(VDec *d) {
     d->st_in = d->st_out = 0;
 }
 
-// abuffer -> atempo -> aformat (back to interleaved float stereo) -> abuffersink
-static bool stretch_build(VDec *d, double speed) {
+// The filters of each VOICE_*, in the order they are applied
+static const struct { int voice; const char *name, *args; } VOICE[] = {
+    { VOICE_NOISE, "highpass", "f=80" },             // rumble, below any voice
+    { VOICE_NOISE, "afftdn", "nr=12:nf=-80" },       // told the noise level (noise_level): its own tracking hardly works
+    { VOICE_CLARITY, "equalizer", "f=250:t=q:w=1:g=-3" },
+    { VOICE_CLARITY, "equalizer", "f=3000:t=q:w=1:g=4" },
+    { VOICE_LEVEL, "speechnorm", "e=6:p=0.7:l=1" },  // up to 6 times louder, both channels alike
+    { VOICE_CLARITY, "alimiter", "limit=0.95:level=false" },
+};
+
+// abuffer -> voice filters -> atempo -> aformat (back to interleaved float stereo) -> abuffersink
+static bool stretch_build(VDec *d, double speed, int voice) {
     stretch_free(d);
     if (!d->st_frame && !(d->st_frame = av_frame_alloc())) return false;
     d->graph = avfilter_graph_alloc();
@@ -840,10 +901,21 @@ static bool stretch_build(VDec *d, double speed) {
               avfilter_graph_create_filter(&fmt, avfilter_get_by_name("aformat"), "fmt", "sample_fmts=flt:channel_layouts=stereo",
                                            NULL, d->graph) >= 0 &&
               avfilter_graph_create_filter(&d->sink, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, d->graph) >= 0 &&
-              avfilter_link(d->src, 0, d->tempo, 0) >= 0 && avfilter_link(d->tempo, 0, fmt, 0) >= 0 &&
-              avfilter_link(fmt, 0, d->sink, 0) >= 0 && avfilter_graph_config(d->graph, NULL) >= 0;
+              avfilter_link(d->tempo, 0, fmt, 0) >= 0 && avfilter_link(fmt, 0, d->sink, 0) >= 0;
+    AVFilterContext *last = d->src;
+    for (size_t i = 0; ok && i < sizeof(VOICE) / sizeof(VOICE[0]); i++) {
+        if (!(voice & VOICE[i].voice)) continue;
+        AVFilterContext *f = NULL;
+        const AVFilter *type = avfilter_get_by_name(VOICE[i].name);
+        if (!type || avfilter_graph_create_filter(&f, type, VOICE[i].voice == VOICE_NOISE ? "noise" : NULL, VOICE[i].args, NULL, d->graph) < 0) continue;   // do without it
+        ok = avfilter_link(last, 0, f, 0) >= 0;
+        last = f;
+    }
+    ok = ok && avfilter_link(last, 0, d->tempo, 0) >= 0 && avfilter_graph_config(d->graph, NULL) >= 0;
     if (!ok) stretch_free(d);
     d->st_speed = speed;
+    d->st_voice = voice;
+    d->noise.set = -80;
     return ok;
 }
 
@@ -888,6 +960,10 @@ static int stretch_read(VDec *d, float *out, int frames) {
             av_frame_unref(f);
             break;   // underrun: the decoder is behind
         }
+        if (d->st_voice & VOICE_NOISE) {
+            noise_measure(&d->noise, (const float *)f->data[0], n, d->rate);
+            noise_follow(d);
+        }
         f->nb_samples = n;
         f->pts = (int64_t)d->st_in;
         d->st_in += n;
@@ -902,20 +978,31 @@ static int stretch_read(VDec *d, float *out, int frames) {
 int vdec_read_audio(VDec *d, float *out, int frames) {
     pthread_mutex_lock(&d->lock);
     double speed = d->speed;
+    int voice = d->voice;
     bool reset = d->stretch_reset;
     d->stretch_reset = false;
     pthread_mutex_unlock(&d->lock);
 
     if (reset) stretch_free(d);
-    if (speed != d->st_speed || (reset && speed != 1)) {
+    if (voice != d->st_voice || (reset && voice)) {
+        if (voice || speed != 1) stretch_build(d, speed, voice);
+        else stretch_free(d);
+        d->st_speed = speed;
+        d->st_voice = voice;
+    } else if (speed != d->st_speed || (reset && speed != 1)) {
         // change the tempo of the running filter (no gap); start one the first time
         char arg[32];
         snprintf(arg, sizeof(arg), "%.4f", speed);
         bool changed = d->graph && avfilter_graph_send_command(d->graph, "tempo", "tempo", arg, NULL, 0, 0) >= 0;
-        if (!changed && speed != 1) stretch_build(d, speed);
+        if (!changed && speed != 1) stretch_build(d, speed, voice);
         d->st_speed = speed;
     }
-    if (!d->graph) return ring_read(d, out, frames);   // normal speed: straight from the ring
+    if (!d->graph) {   // as recorded: straight from the ring
+        pthread_mutex_lock(&d->lock);
+        d->stretch_lag = 0;
+        pthread_mutex_unlock(&d->lock);
+        return ring_read(d, out, frames);
+    }
 
     int got = stretch_read(d, out, frames);
     d->st_out += got * d->st_speed;
@@ -928,6 +1015,12 @@ int vdec_read_audio(VDec *d, float *out, int frames) {
 void vdec_set_speed(VDec *d, double speed) {
     pthread_mutex_lock(&d->lock);
     d->speed = speed;
+    pthread_mutex_unlock(&d->lock);
+}
+
+void vdec_set_voice(VDec *d, int filters) {
+    pthread_mutex_lock(&d->lock);
+    d->voice = filters;
     pthread_mutex_unlock(&d->lock);
 }
 

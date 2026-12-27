@@ -82,7 +82,7 @@ static void set_label(RunVideo *v, const char *s) {
 static void parse_line(Runner *r, const char *line) {
     if (strncmp(line, "Error: ", 7) == 0 && strstr(line, "failed for '")) {
         RunVideo *v = find_by_path(r, line);
-        if (v) {
+        if (v && v->status != RV_FAILED) {   // else it said why already
             v->status = RV_FAILED;
             set_label(v, line + 7);
         }
@@ -109,7 +109,8 @@ static void parse_line(Runner *r, const char *line) {
         set_label(v, "PDF ready");
     } else if (strncmp(msg, "Error", 5) == 0) {
         v->status = RV_FAILED;
-        set_label(v, msg);
+        v->no_speech = strstr(msg, "no speech found") != NULL;
+        set_label(v, v->no_speech ? "No speech found in the audio" : msg);
     } else if (strstr(msg, "repair") || strstr(msg, "Compiling") || strstr(msg, "Resolving")) {
         set_label(v, msg);
     }

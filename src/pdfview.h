@@ -34,6 +34,16 @@ float pdf_scroll_x(const PdfDoc *d);
 size_t pdf_texture_bytes(const PdfDoc *d);   // GPU memory held by rendered pages
 void pdf_release(PdfDoc *d);                  // frees rendered pages (redrawn when next shown)
 
+// Where a document is shown: kept between runs, independent of the window's size
+typedef struct {
+    bool fit;                // fit width (zoom is then ignored)
+    float zoom;
+    int page;                // the page at the top of the view, and points into it
+    float y, x;
+} PdfPlace;
+PdfPlace pdf_place(const PdfDoc *d);
+void pdf_set_place(PdfDoc *d, PdfPlace place);   // applied on the next pdf_view call
+
 void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
 void pdf_set_scroll(PdfDoc *d, float scroll);
 void pdf_zoom_by(PdfDoc *d, float factor);

@@ -39,6 +39,13 @@ int vdec_read_audio(VDec *d, float *out, int frames);
 // Playback rate of the audio read above (0.5..100); the pitch stays the same. Takes effect on the
 // next read, without a gap.
 void vdec_set_speed(VDec *d, double speed);
+// Makes a voice easier to follow, in the audio read above: any of these together (0: as recorded)
+enum {
+    VOICE_NOISE = 1,         // less steady background noise (fans, hiss, hum)
+    VOICE_LEVEL = 2,         // quiet speech brought up to the level of loud speech
+    VOICE_CLARITY = 4        // less boom, more of the consonants
+};
+void vdec_set_voice(VDec *d, int filters);
 // Presentation time of the next audio sample; false while the buffer is empty.
 // Drops buffered audio before `until`: keeps the decoder going for a video playing silently.
 void vdec_skip_audio(VDec *d, double until);

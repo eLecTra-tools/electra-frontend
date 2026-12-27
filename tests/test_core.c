@@ -303,6 +303,24 @@ static void test_resample(void) {
     CHECK(fabs(got - 10) < 1e-6);
 }
 
+// Why a video failed: the first reason stays, and audio without speech is told apart
+static void test_no_speech(const char *script) {
+    static Runner r;
+    char err[256];
+    const char *args[] = { "--no-speech" }, *videos[] = { "/v/Quiet Room.mp4", "/v/Lecture B.mp4" };
+    CHECK(runner_start(&r, script, args, 1, videos, 2, "", err, sizeof(err)));
+    for (int i = 0; i < 1000 && r.running; i++) {
+        runner_poll(&r);
+        usleep(10000);
+    }
+    CHECK(!r.running && r.exit_code == 1);
+    CHECK(r.videos[0].status == RV_FAILED && r.videos[0].no_speech);
+    CHECK(!strcmp(r.videos[0].label, "No speech found in the audio"));
+    CHECK(r.videos[1].status == RV_FAILED && !r.videos[1].no_speech);
+    CHECK(strstr(r.videos[1].label, "Whisper stopped") != NULL);
+    runner_free(&r);
+}
+
 int main(int argc, char **argv) {
     test_links();
     test_config();
@@ -311,6 +329,7 @@ int main(int argc, char **argv) {
     test_resample();
     test_frame_clock();
     if (argc > 1) test_runner(argv[1]);
+    if (argc > 1) test_no_speech(argv[1]);
     printf(failures ? "%d check(s) failed\n" : "all checks passed\n", failures);
     return failures != 0;
 }

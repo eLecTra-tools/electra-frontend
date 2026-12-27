@@ -211,6 +211,28 @@ type "<"
 expect active.speed == 1.5
 speed 1
 expect active.speed == 1
+# voice filters: a menu that stays open while they are switched; Escape closes it
+expect active.voice == 0
+seek 1
+play
+click "Voice filters"
+click "checkbox:Reduce noise"
+expect active.voice == 1
+click "checkbox:Clearer voice"
+expect active.voice == 5
+frames 3
+screenshot shot_voice.png
+expect active.playing == true
+click "checkbox:Clearer voice"
+key escape
+frames 2
+expect active.voice == 1
+expect active.playing == true
+click "Voice filters"
+click "checkbox:Reduce noise"
+click "Voice filters"
+expect active.voice == 0
+pause
 
 # skipping: arrows, the two buttons, double-clicking a side (more clicks, more seconds)
 seek 15
@@ -318,15 +340,44 @@ expect form.course == "Test Course"
 add-video lecture.mp4
 set output out
 set electra ./fake_electra.sh
+click "checkbox:Reduce background noise"
+frames 2
+expect form.command ~ "--denoise"
+screenshot shot_form.png
 start
 wait-job 30
 expect job.state == finished
 expect job.done == 1
 expect job.failed == 0
+click "checkbox:Reduce background noise"
 screenshot shot_job.png
 open out/lecture.pdf
 idle
 expect active.title == lecture
+# one of two recordings has no speech in it: a message says which, and stays until it is dismissed
+view new
+expect popup == ""
+add-video silent.mp4
+start
+wait-job 30
+expect job.done == 1
+expect job.failed == 1
+expect popup ~ "silent"
+expect popup !~ "lecture"
+wait 5000
+expect popup ~ "three attempts"
+expect tooltip == ""
+screenshot shot_no_speech.png
+click "button:OK"
+frames 2
+expect popup == ""
+click "button:Clear"
+add-video lecture.mp4
+start
+wait-job 30
+expect job.failed == 0
+expect popup == ""
+tab lecture
 
 # ---- courses, with fake WeBeep / RecMan / Webex answers (ELECTRA_FAKE_POLIMI)
 view courses

@@ -54,6 +54,8 @@ void video_pause(Video *v);
 void video_seek(Video *v, double t);
 double video_speed(const Video *v);
 void video_set_speed(Video *v, double speed);   // 0.5..4; audio is time-stretched, not pitched up
+int video_voice(const Video *v);
+void video_set_voice(Video *v, int filters);    // VOICE_* (vdec.h)
 float video_volume(const Video *v);
 void video_set_volume(Video *v, float volume);
 

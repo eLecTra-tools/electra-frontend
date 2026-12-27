@@ -116,7 +116,7 @@ static void dbg(NSString *what, NSURL *url) {
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
-    [self finish:WEB_FAILED message:@"Sign-in cancelled"];
+    [self finish:WEB_FAILED message:@WEB_CANCELLED];
     [self.window orderOut:nil];
     self.shown = NO;
     return NO;

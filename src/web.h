@@ -21,6 +21,7 @@ bool web_supported(void);
 // may_sign_in: a stop on a sign-in page opens the sign-in window; otherwise the task ends with
 // WEB_SIGN_IN. Fails if no page matching `want` is reached within timeout seconds (not counting
 // the time the sign-in window is open) or if the user closes the sign-in window.
+#define WEB_CANCELLED "Sign-in cancelled"   // the message when the user closes the sign-in window
 bool web_start(const char *url, const char *want, const char *js, const char *arg, bool may_sign_in, double timeout);
 
 // WEB_DONE: *result is the script's string; WEB_FAILED / WEB_SIGN_IN: *result is a message. The
