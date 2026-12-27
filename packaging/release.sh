@@ -71,6 +71,11 @@ for t in ffmpeg ffprobe gs; do
     chmod 755 "$HELPERS/$t"
 done
 
+# its own files, which it otherwise looks for in Homebrew (environment.sh points it here)
+for d in Resource iccprofiles; do
+    ditto "$(brew --prefix ghostscript)/share/ghostscript/$d" "$RES/ghostscript/$d"
+done
+
 echo "== Python $PY_VERSION"
 PY="$CACHE/cpython-$PY_VERSION-$PY_TAG.tar.gz"
 if [[ ! -f "$PY" ]]; then

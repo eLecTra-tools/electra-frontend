@@ -37,10 +37,15 @@ chmod +x "$T/writer.sh"
 printf 'LLM_CLI=custom\nLLM_COMMAND=%s\nLLM_PROMPT_MODE=stdin\n' "$T/writer.sh" > "$T/config/eLecTra/config"
 say -v Samantha -o "$T/voice.aiff" "Today we study gradient descent. The gradient points uphill, so we take small steps in the opposite direction."
 "$APP/Contents/Helpers/ffmpeg" -v error -f lavfi -i color=c=navy:s=320x180:r=10 -i "$T/voice.aiff" -shortest -pix_fmt yuv420p "$T/lecture.mp4"
-"$APP/Contents/Helpers/gs" -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile="$T/slides/deck.pdf" \
+# Ghostscript as the backend runs it, with the app's own files
+gs() { (SCRIPT_DIR="$(dirname "$B")" && source "$SCRIPT_DIR/environment.sh" && command gs "$@"); }
+init="$(gs -q -dNODISPLAY -dBATCH -c '(gs_init.ps) findlibfile { exch == pop } { (none) == } ifelse')"
+[[ "$init" == *"/eLecTra.app/Contents/Resources/ghostscript/"* ]] || { echo "FAIL Ghostscript uses files outside the app: $init" >&2; exit 1; }
+gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile="$T/slides/deck.pdf" \
     -c "/Helvetica findfont 30 scalefont setfont 72 500 moveto (Gradient descent step size) show showpage"
 "$B" -c "Test" -s "$T/slides" -o "$T/out" "$T/lecture.mp4" > "$T/log" 2>&1 || { tail -30 "$T/log" >&2; exit 1; }
 [[ -s "$T/out/lecture.pdf" ]] || { echo "FAIL no notes" >&2; tail -30 "$T/log" >&2; exit 1; }
+grep -q '"total_slides": 1' "$T/slides/.slides_index.json" || { echo "FAIL the slides were not read" >&2; tail -30 "$T/log" >&2; exit 1; }
 grep -qi "gradient" "$T/out/generated/lecture/lecture.txt" || { echo "FAIL transcription" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"   # it did not write into itself
 
