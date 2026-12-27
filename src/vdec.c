@@ -375,6 +375,9 @@ static AVFormatContext *open_input(VDec *d, const char *path, int *err) {
         av_dict_set(&opts, "reconnect_on_network_error", "1", 0);
         av_dict_set(&opts, "reconnect_delay_max", "4", 0);
         av_dict_set(&opts, "rw_timeout", "15000000", 0);     // µs without data: a backstop for the watch above
+        // Packets in the file's order. Webex's fragments hold ~30 s of video, then the same 30 s of audio:
+        // taken by time, each packet can lie megabytes from the last, a new connection every time
+        av_dict_set(&opts, "interleaved_read", "0", 0);
     }
     *err = avformat_open_input(&fmt, path, NULL, &opts);
     av_dict_free(&opts);

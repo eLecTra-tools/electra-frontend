@@ -38,6 +38,12 @@ server dips    --rate $((RATE * 5 / 2)) --dip 8,20,0.15            # long slow p
 server close   --rate $((RATE * 2)) --close-at $((SIZE * 2 / 5))   # the server closes the connection early
 server refuse  --rate $((RATE * 2)) --refuse-at $((SIZE * 2 / 5))  # the link expires (403)
 server slow    --rate $((RATE / 2))                                # a seek on a slow connection
+# as Webex records: fragments of many seconds, listed in "sidx", with all their video before all their audio.
+# After a light one, megabytes lie between the two
+ffmpeg -v error -y -f lavfi -i "color=c=navy:size=640x360:rate=25,noise=alls=40:allf=t:enable='gte(t,10)'" -f lavfi \
+    -i sine=frequency=440:sample_rate=48000 -t 40 -c:v libx264 -preset ultrafast -crf 34 -g 250 -keyint_min 250 -sc_threshold 0 \
+    -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +empty_moov+default_base_moof+frag_keyframe+global_sidx "$TMP/blocks.mp4"
+FILE="$TMP/blocks.mp4" server blocks --rate 1500000 --latency 0.2
 if [[ -n $THUMB ]]; then
     # as Webex records: frames listed fragment by fragment ("sidx" lists the fragments); and without that list
     ffmpeg -v error -y -i "$VIDEO" -c copy -movflags +dash+global_sidx+frag_keyframe "$TMP/frag.mp4"
@@ -58,6 +64,7 @@ scenario hang   "$LIMIT" --finish --max-stops 0
 scenario dips   "$LIMIT" --finish --max-stops 3 --max-gaps 6
 scenario close  "$LIMIT" --finish --max-stops 0
 scenario refuse "$LIMIT" --fail
+scenario blocks 60 --finish --max-stops 0 --max-waiting 5
 scenario slow   12 --seek 4:$(python3 -c "print(int($DUR * 0.7))") --max-seek 3
 if [[ -n $THUMB ]]; then   # each picture within 1.5 s, while the player reads ahead from the same server
     for name in thumb frag nolist; do
