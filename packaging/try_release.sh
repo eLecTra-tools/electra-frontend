@@ -24,6 +24,10 @@ done
 cat > "$T/writer.sh" <<'EOS'
 #!/bin/bash
 cat > "$(dirname "$0")/prompt.txt"
+if grep -q '^You are the editor' "$(dirname "$0")/prompt.txt"; then   # the chapters of a document
+    printf 'CHAPTER Optimization\nSECTION Descent | L01.1.0\n'
+    exit 0
+fi
 sed -n '/^\\documentclass/,/^\\begin{document}/p' "$(dirname "$0")/prompt.txt" | awk '{ print } /begin{document}/ { exit }'
 cat <<'TEX'
 \chapter{Gradient descent}
@@ -47,6 +51,8 @@ gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile="$T/slides/deck.pdf" \
 [[ -s "$T/out/lecture.pdf" ]] || { echo "FAIL no notes" >&2; tail -30 "$T/log" >&2; exit 1; }
 grep -q '"total_slides": 1' "$T/slides/.slides_index.json" || { echo "FAIL the slides were not read" >&2; tail -30 "$T/log" >&2; exit 1; }
 grep -qi "gradient" "$T/out/generated/lecture/lecture.txt" || { echo "FAIL transcription" >&2; exit 1; }
+"$B" -c "Test" -o "$T/out" --document "All of it" --notes "$T/out/generated/lecture/lecture.tex" > "$T/doc.log" 2>&1 || { tail -30 "$T/doc.log" >&2; exit 1; }
+[[ -s "$T/out/All of it.pdf" ]] && ! grep -q "Warning" "$T/doc.log" || { echo "FAIL no document" >&2; tail -30 "$T/doc.log" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"   # it did not write into itself
 
 # the same app as an older version updates itself to this release
@@ -61,4 +67,4 @@ UP="$APP/Contents/Resources/install.sh"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$new" ]] || { echo "FAIL not updated" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/MacOS/electra-gui" --export-icon "$T/icon2.png"
-echo "release: installs, runs, writes notes and updates ($(command -v pdflatex >/dev/null && echo "this Mac's LaTeX" || echo "its own LaTeX"))"
+echo "release: installs, runs, writes notes and documents, and updates ($(command -v pdflatex >/dev/null && echo "this Mac's LaTeX" || echo "its own LaTeX"))"
