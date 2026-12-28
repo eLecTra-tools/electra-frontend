@@ -45,6 +45,8 @@ bool config_load(Config *c, const char *path) {
         if (!strcmp(k, "LLM_CLI")) snprintf(c->llm_cli, sizeof(c->llm_cli), "%s", v);
         else if (!strcmp(k, "LLM_COMMAND")) snprintf(c->llm_command, sizeof(c->llm_command), "%s", v);
         else if (!strcmp(k, "LLM_PROMPT_MODE") && (!strcmp(v, "stdin") || !strcmp(v, "arg"))) snprintf(c->llm_mode, sizeof(c->llm_mode), "%s", v);
+        else if (!strcmp(k, "LLM_MODEL")) snprintf(c->llm_model, sizeof(c->llm_model), "%s", v);
+        else if (!strcmp(k, "LLM_EFFORT")) snprintf(c->llm_effort, sizeof(c->llm_effort), "%s", v);
         else if (!strcmp(k, "RECORDINGS")) c->stream_recordings = strcmp(v, "download") != 0;
         else if (!strcmp(k, "DOCUMENTS")) c->stream_documents = !strcmp(v, "stream");
     }
@@ -53,7 +55,7 @@ bool config_load(Config *c, const char *path) {
     return true;
 }
 
-static const char *KEYS[] = { "LLM_CLI", "LLM_COMMAND", "LLM_PROMPT_MODE", "RECORDINGS", "DOCUMENTS" };
+static const char *KEYS[] = { "LLM_CLI", "LLM_COMMAND", "LLM_PROMPT_MODE", "LLM_MODEL", "LLM_EFFORT", "RECORDINGS", "DOCUMENTS" };
 enum { NKEYS = sizeof(KEYS) / sizeof(KEYS[0]) };
 
 // The value of key i, or NULL when it is not written (no LLM chosen)
@@ -62,7 +64,9 @@ static const char *value_of(const Config *c, int i) {
     case 0: return c->llm_cli[0] ? c->llm_cli : NULL;
     case 1: return c->llm_cli[0] ? c->llm_command : NULL;
     case 2: return c->llm_cli[0] ? c->llm_mode : NULL;
-    case 3: return c->stream_recordings ? "stream" : "download";
+    case 3: return c->llm_cli[0] && c->llm_model[0] ? c->llm_model : NULL;
+    case 4: return c->llm_cli[0] && c->llm_effort[0] ? c->llm_effort : NULL;
+    case 5: return c->stream_recordings ? "stream" : "download";
     default: return c->stream_documents ? "stream" : "download";
     }
 }
@@ -142,6 +146,7 @@ bool config_save(const Config *c, const char *path, char *err, int errlen) {
 }
 
 void config_use_preset(Config *c, const char *name) {
+    if (strcmp(c->llm_cli, name) != 0) c->llm_model[0] = c->llm_effort[0] = '\0';   // another tool's
     for (int i = 0; i < LLM_NPRESETS; i++) {
         if (strcmp(LLM_PRESETS[i].name, name) != 0) continue;
         snprintf(c->llm_cli, sizeof(c->llm_cli), "%s", name);

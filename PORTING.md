@@ -51,6 +51,10 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - Windows: stubbed (`runner_start` returns "not supported, use WSL"). A port needs `CreateProcess`
   with redirected pipes, a Job Object to kill the process tree, and an overlapped or threaded pipe reader.
 
+### Models and usage of the notes writer — `src/llm.c`
+- `popen` of the user's login shell (`$SHELL -lc`) running `electra --llm-info`; on Windows it needs the same
+  replacement as the job runner.
+
 ### Scripting control channel — `src/control.c`
 - Unix domain sockets (`AF_UNIX`, `sockaddr_un`, 104-byte path limit on macOS), `chmod 0600`,
   `unlink`, default path `/tmp/electra-gui-<getuid()>.sock`.
@@ -230,3 +234,6 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
   work wherever FFmpeg has TLS. The decoder's reader and decoder threads and its timed waits use
   pthreads (`pthread_cond_timedwait` with `CLOCK_REALTIME`). `tests/stream_tests.sh` needs bash,
   python3 and ffprobe.
+- An open PDF is read again when its file changes: `pdf_outdated` (`src/pdfview.c`) compares `st_ino`,
+  size and `st_mtime`. On Windows `st_ino` is 0, so size and time decide, and a file open in MuPDF
+  cannot be replaced: it would have to be opened with `FILE_SHARE_DELETE`.

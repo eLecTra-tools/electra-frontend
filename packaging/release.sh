@@ -48,7 +48,7 @@ HELPERS="$APP/Contents/Helpers"
 mkdir -p "$HELPERS" "$RES/backend"
 
 echo "== the electra backend"
-for f in eLecTra.sh environment.sh setup.sh slide_indexer.sh slide_matcher.py latex_validator.py llm_config.py player_template.html; do
+for f in eLecTra.sh environment.sh setup.sh slide_indexer.sh slide_matcher.py latex_validator.py llm_config.py course_book.py player_template.html; do
     cp -p "$BACKEND/$f" "$RES/backend/"
 done
 

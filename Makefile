@@ -192,9 +192,10 @@ $(FIXTURES): tests/make_fixtures.sh | build
 
 # The app runs inside build/fixtures with its own config dir, so your settings are untouched
 define gui_test
-	cd build/fixtures && rm -rf out out2 config materials tmp && mkdir tmp && $(SAN_ENV) TMPDIR=$(CURDIR)/build/fixtures/tmp XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
+	cd build/fixtures && rm -rf out out2 out3 config materials tmp && mkdir tmp && $(SAN_ENV) TMPDIR=$(CURDIR)/build/fixtures/tmp XDG_CONFIG_HOME=$(CURDIR)/build/fixtures/config \
 	    ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi ELECTRA_MATERIALS_DIR=$(CURDIR)/build/fixtures/materials \
 	    $(CURDIR)/$(1) --script $(CURDIR)/tests/gui_smoke.ectl
+	grep -qx "Temi d'esame/2025-06-12.pdf" "build/fixtures/materials/Artificial Neural Networks and Deep Learning/.slides_ignore"
 	@echo "screenshots: build/fixtures/shot_*.png"
 endef
 
@@ -223,7 +224,25 @@ test-signin: $(TARGET) $(FIXTURES) $(TEST_LECTURE)
 test-session: $(TARGET) $(FIXTURES)
 	tests/session_test.sh ./$(TARGET) build/fixtures
 
-test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui test-signin test-session
+# Two tabs side by side
+test-split: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/split.ectl
+
+# PDFs replaced while they are open
+test-reload: $(TARGET) $(FIXTURES)
+	tests/reload_test.sh ./$(TARGET) build/fixtures
+
+# A course's own tabs, and stopping downloads
+test-groups: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi \
+	    ELECTRA_MATERIALS_DIR=$$d/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/groups.ectl
+
+# Clicks above scrolled lists
+test-lists: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi \
+	    ELECTRA_MATERIALS_DIR=$$d/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/lists.ectl
+
+test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui test-signin test-session test-split test-lists test-groups test-reload
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -235,6 +254,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-signin test-session test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-signin test-session test-split test-lists test-groups test-reload test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

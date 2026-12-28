@@ -132,6 +132,11 @@ void courses_notes_dir(const char *course, char *out, int outlen);   // where it
 void courses_material_path(const CourseFile *m, char *out, int outlen);
 int courses_material_state(const CourseFile *m, double *progress);   // MAT_*
 void courses_material_get(const CourseFile *m, int then);            // a link opens in the browser
+// Stopping what was asked for, whether it is waiting, being prepared or downloading; what is complete stays
+void courses_stop_material(const CourseFile *m);
+void courses_stop_transcribe(const Recording *r);
+int courses_busy(const char *course);      // how many downloads of a course are under way or waiting
+int courses_stop_all(const char *course);  // returns how many of them were recordings to transcribe
 void courses_download_all(void);                                    // every file not here yet
 bool courses_has_pdfs(const char *dir);                             // in it or its subfolders
 
@@ -140,6 +145,27 @@ bool courses_has_pdfs(const char *dir);                             // in it or 
 // the open course there.
 void courses_slides_dir(const char *course, char *out, int outlen);
 void courses_fetch_slides(void);
+// Which PDFs of the open course are slides: all but what looks like past exams, calendars and the like,
+// until the user says otherwise (kept per course). The others are neither fetched for a transcription
+// nor used by it (.slides_ignore in the slides folder).
+bool courses_is_slides(const CourseFile *m);
+void courses_use_as_slides(const CourseFile *m, bool use);
+bool courses_looks_like_slides(const char *section, const char *folder, const char *name);
+
+// Documents made from several lectures (electra --document): <folder>/<name>.pdf, with its lectures
+// and chapters in <folder>/generated/books/<name>/outline.txt
+#define MAX_DOCS 64
+#define MAX_DOC_LECTURES 64
+typedef struct {
+    char name[256];
+    char pdf[2048];
+    char outline[2400];
+    int nlectures, nchapters;
+    char lectures[MAX_DOC_LECTURES][300];   // file names, no extension
+    long long made;                         // Unix time
+} CourseDocument;
+void courses_document_made(const char *course, const char *pdf);
+int courses_documents(const char *course, CourseDocument *out, int max);   // latest first; reads the disk
 // A WeBeep file a note links to: fetched with the session into the temporary folder, then
 // handed over (THEN_OPEN, at `page`)
 void courses_open_document(const char *url, int page);
@@ -158,6 +184,7 @@ int courses_downloads_active(void);
 void courses_recording_path(const Recording *r, char *out, int outlen);
 int courses_recording_state(const Recording *r, double *progress);   // REC_*
 void courses_transcribe(const Recording *r);
+int courses_transcribe_pending(void);   // recordings asked for and not handed over yet
 // Moves a downloaded recording (courses_recording_path) to the Trash; false, with the reason in
 // err, when it is not there or still downloading. Links to the file then open it on Webex, when
 // it was ever played or transcribed from there (courses_stream_for_file).

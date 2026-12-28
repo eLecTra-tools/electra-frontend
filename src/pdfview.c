@@ -23,6 +23,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <sys/stat.h>
 
 #define PAGE_GAP 14.0f
 #define PAGE_PAD 20.0f
@@ -94,8 +96,11 @@ typedef struct {
     bool text_loaded;
 } Page;
 
+typedef struct { long long inode, size, mtime; } FileId;   // which version of a file
+
 struct PdfDoc {
     char path[2048];
+    FileId file;             // the one that was read
     char title[512];
     fz_document *doc;
     int npages;
@@ -201,7 +206,38 @@ static bool job_eq(Job a, Job b) {
 
 static float base_scale(const Page *pg) { return BASE_SIDE / fmaxf(pg->w, pg->h); }
 
+static bool file_id(const char *path, FileId *id) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    *id = (FileId){ (long long)st.st_ino, (long long)st.st_size, (long long)st.st_mtime };
+    return true;
+}
+
+// A deleted file is no news (its pages stay readable), and one written this very second may not be whole yet
+bool pdf_outdated(PdfDoc *d) {
+    FileId now;
+    if (!file_id(d->path, &now) || time(NULL) - now.mtime < 1) return false;
+    return now.inode != d->file.inode || now.size != d->file.size || now.mtime != d->file.mtime;
+}
+
+PdfDoc *pdf_reload(PdfDoc *d) {
+    char path[sizeof(d->path)], err[256];
+    snprintf(path, sizeof(path), "%s", d->path);
+    PdfDoc *fresh = pdf_open(path, err, sizeof(err));
+    if (!fresh) {
+        file_id(path, &d->file);   // not read again until it changes
+        return NULL;
+    }
+    PdfPlace at = pdf_place(d);
+    if (at.page >= fresh->npages) at = (PdfPlace){ at.fit, at.zoom, fresh->npages - 1, 0, 0 };
+    pdf_set_place(fresh, at);
+    pdf_close(d);
+    return fresh;
+}
+
 PdfDoc *pdf_open(const char *path, char *err, int errlen) {
+    FileId file = { 0 };
+    file_id(path, &file);
     fz_document *volatile doc = NULL;
     volatile int n = 0;
     fz_try(ctx) {
@@ -221,6 +257,7 @@ PdfDoc *pdf_open(const char *path, char *err, int errlen) {
 
     PdfDoc *d = calloc(1, sizeof(*d));
     snprintf(d->path, sizeof(d->path), "%s", path);
+    d->file = file;
     const char *base = strrchr(path, '/');
     snprintf(d->title, sizeof(d->title), "%s", base ? base + 1 : path);
     char *dot = strrchr(d->title, '.');
@@ -955,7 +992,7 @@ static void find_scroll(PdfDoc *d, Rectangle area, float max_scroll) {
     d->elastic = false;
 }
 
-PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
+PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input, bool keys) {
     d->view_area = area;
     d->frame++;
     d->cache_empty = false;
@@ -1016,7 +1053,7 @@ PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input) {
             d->scroll_x -= wheel.x;
         }
     }
-    if (input && !ui_text_focused()) {
+    if (input && keys && !ui_text_focused()) {
         bool mod = inp_mod();
         float from = d->animating ? d->scroll_goal : d->scroll, to = from;
         if (inp_key_pressed(KEY_PAGE_DOWN) || inp_key_pressed(KEY_SPACE)) to += area.height * 0.9f;

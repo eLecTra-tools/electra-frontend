@@ -13,12 +13,13 @@
 #define MAX_LIB 512
 #define MAX_HIST 64
 #define SIDEBAR_W 248.0f
+#define PANE_SPLIT 0.5f
 
 enum { VIEW_LIBRARY, VIEW_NEW, VIEW_COURSES, VIEW_SETTINGS };
 enum { TAB_PDF, TAB_VIDEO, TAB_LOADING, TAB_COURSE };
 
 typedef struct { char path[PATH_LEN]; char name[512]; } LibEntry;
-typedef struct { char path[PATH_LEN]; float scroll; double time; } HistEntry;
+typedef struct { char path[PATH_LEN]; float scroll; double time; int space; } HistEntry;   // space: Space.id
 // A recording being opened (Webex is asked for a link, then the stream connects): its tab shows a
 // loader, becomes the video's tab once it plays, or says why it could not open
 typedef struct {
@@ -60,7 +61,22 @@ typedef struct {
     double retry_at;         // when the next one is due
     bool retry_asked;        // the last one could open the sign-in window
     bool sign_in_declined;   // the user closed that window: only the tab's button opens it again
+    // two tabs side by side: the active one, which has the keyboard, and one beside it
+    bool beside;             // this is the one beside
+    bool front;              // it was the active one when the two were last drawn
 } Tab;
+
+// Tabs come in groups, one shown at a time: what is opened from a course's page stays with that
+// course, and the general group ("Library", id 0) has the rest. The tabs of the group shown are in
+// A.tabs, A.ntabs, A.active and A.beside_left, where the whole app finds them; the others wait here.
+#define MAX_SPACES 24
+typedef struct {
+    int id;                  // the WeBeep course id, 0 the general group
+    char name[256];
+    Tab tabs[MAX_TABS];
+    int ntabs, active;
+    bool beside_left;
+} Space;
 
 typedef struct {
     int view;
@@ -74,8 +90,12 @@ typedef struct {
     int nlib;
     float lib_scroll;
 
-    Tab tabs[MAX_TABS];
+    Tab tabs[MAX_TABS];      // of the group shown
     int ntabs, active;
+    bool beside_left;        // the tab beside the active one is on its left
+    Space spaces[MAX_SPACES];   // [0] is the general group; the one shown has its tabs above, not here
+    int nspaces, space;      // space: the index of the one shown
+    float pane_split;        // the left one's share of the width
     HistEntry hist[MAX_HIST];
     int nhist;
     bool back_opening;       // Back is reopening a closed recording: its loading tab is not a new place
@@ -84,12 +104,17 @@ typedef struct {
     char videos[RUN_MAX_VIDEOS][PATH_LEN];
     int nvideos;
     bool opt_force, opt_force_latex, opt_skip_latex, opt_sequential, opt_denoise;
+    bool opt_document;       // one document of all the lectures, named doc_name
+    char doc_name[160];
+    bool start_waiting;      // Start was pressed: the job begins once the recordings on their way are here
+    int handed, expected;    // recordings that arrived for it, and how many should
     char form_error[256];
     Rectangle slides_rect, output_rect;
     float videos_scroll, cards_scroll, log_scroll;
     bool log_follow;
 
     Runner run;
+    char run_course[256];    // the course it is for
     bool was_running;
 
     // video player chrome
@@ -107,6 +132,7 @@ typedef struct {
     float zoom_split;        // (experimental) the share of the width the video takes beside a zoomed region
     double scrub_time;
 
+    int writer_menu;         // the notes writer's open menu: 1 model, 2 effort (0 none)
     char popup_title[128];   // a message that stays until it is dismissed ("" none), over everything
     char popup[1024];
     char toast[512];
@@ -121,9 +147,13 @@ typedef struct {
 extern App A;
 
 void toast(bool error, const char *fmt, const char *arg);
+void app_save_config(void);   // CFG, for electra too
 void app_popup(const char *title, const char *text);   // text: lines split at '\n'
 
 Tab *app_active_tab(void);
+Tab *app_beside_tab(void);              // the one shown beside it, NULL when there is none
+void app_open_beside(int i, bool left); // shows tab i on that side of the active one
+void app_close_beside(void);            // only the active one is shown
 const char *app_tab_title(const Tab *t);
 void app_copy_text(const char *text);   // to the clipboard (kept inside the app in --script runs)
 const char *app_copied_text(void);      // what was copied last
@@ -146,12 +176,26 @@ void app_add_video(const char *path);
 // The form is for this course: another one starts it anew (no videos or slides, its own Notes folder)
 void app_form_course(const char *course);
 bool app_start_job(void);
+// Lectures in the form (A.videos) are videos, or the .tex of notes that exist (for a document)
+bool app_is_notes(const char *path);
+bool app_notes_tex(const char *pdf, char *out, size_t outlen);   // the LaTeX of a lecture's PDF; false when it is gone
+void app_doc_base(char *out, size_t outlen);                     // the document's file name, no extension
+bool app_doc_outline(char *out, size_t outlen);                  // its table of contents; false when it is a new document
 void app_set_sidebar(bool open);
 void app_close_find(void);
+int app_space_tabs(int k);                           // how many tabs group k has
+void app_enter_space(int k);                         // shows group k (its videos keep their place, paused when it is left)
+void app_close_space(int k);                         // closes a course's tabs
+int app_make_space(int id, const char *name);        // the index of a course's group, new when it has none; -1 no room
+void app_swap_space(int k);                          // changes A.tabs to those of group k and nothing else (session.c)
+void app_close_file(const char *path);               // the tabs playing a file, in every group
+bool app_open_for(const char *course, const char *path, int page, double seconds);   // among that course's tabs
 void app_open_course(int i);   // course i of the list (CO.courses) in its tab, opened or brought to the front   // the find bar of the document toolbar
 
 // courses_view.c
 void draw_courses_view(Rectangle r);   // the course list
+void courses_show_materials(void);   // the open course's page, at its materials
+int courses_selected(void);   // recordings ticked in the course page, -1 when not choosing
 void draw_course_tab(Rectangle r, const CourseTab *c);   // a course's page in its tab
 void draw_settings_view(Rectangle r);
 void app_config_path(char *out, int outlen);   // the settings file shared with electra

@@ -142,7 +142,7 @@ void draw_settings_view(Rectangle r) {
     scroll = fmaxf(0, fminf(scroll, content - r.height));
     if (content <= r.height) scroll = 0;
     float y = r.y + 28 - scroll;
-    BeginScissorMode((int)r.x, (int)r.y, (int)r.width, (int)r.height);
+    ui_clip(r);
 
     ui_text(F.title, "Settings", x, y, T.text);
     y += 34;
@@ -262,5 +262,5 @@ void draw_settings_view(Rectangle r) {
         y += 48;
     }
     measured = y + scroll - r.y + 40;
-    EndScissorMode();
+    ui_unclip();
 }

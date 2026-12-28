@@ -1,0 +1,165 @@
+# Each course has its own tabs, and downloads can be stopped
+window 1200 800
+open notes.pdf
+open slides.pdf
+expect space == Library
+expect tabs == 2
+view courses
+click "button:Sign in"
+wait-until courses.signed_in == true 10
+click "Artificial Neural Networks and Deep Learning"
+wait-until courses.loading == false 10
+expect space == "Artificial Neural Networks and Deep Learning"
+expect tabs == 1
+expect spaces == 2
+# what is opened from its page stays with it
+click Materials
+click "00 - Intro.pdf"
+wait-until active.title == "00 - Intro" 10
+click "Artificial Neural Networks"
+click Recordings
+click "Lecture 9: Transfer Learning"
+wait-until active.kind == video 10
+expect tabs == 3
+play
+expect active.playing == true
+# another course, other tabs
+view courses
+click "item:Principles of Programming Languages"
+wait-until courses.recordings == 30 10
+wait-until courses.loading == false 10
+expect space == "Principles of Programming Languages"
+expect spaces == 3
+expect tabs == 1
+expect tab.1 == "Principles of Programming Languages"
+frames 3
+screenshot shot_groups.png
+# back to the first one, as it was left; its video waits
+click "item:tabs:Artificial Neural Networks and Deep Learning"
+expect tabs == 3
+expect active.kind == video
+expect active.playing == false
+expect courses.open == "Principles of Programming Languages"
+tab 1
+frames 3
+expect courses.open == "Artificial Neural Networks and Deep Learning"
+click Library
+expect space == Library
+expect tabs == 2
+expect active.title == slides
+# Back goes through the groups
+back
+expect space == "Artificial Neural Networks and Deep Learning"
+expect active.kind == course
+# the keyboard too
+key right cmd alt
+expect space == "Principles of Programming Languages"
+key right cmd alt
+expect space == Library
+key left cmd alt
+expect space == "Principles of Programming Languages"
+key 1 cmd
+expect space == Library
+# a recording that opens when its group was left waits there, and nothing plays out of sight
+click "item:tabs:Artificial Neural Networks and Deep Learning"
+click "Lecture 9"
+close
+click "Artificial Neural Networks"
+click "Lecture 9: Transfer Learning"
+click Library
+wait-until courses.opening == false 10
+frames 10
+expect space == Library
+expect tabs == 2
+click "item:tabs:Artificial Neural Networks and Deep Learning"
+expect tabs == 3
+expect active.kind == video
+expect active.playing == false
+# a file whose course page was left opens with its course
+tab 1
+click Materials
+expect tabs == 3
+# without the course's page the others stay; without any tab the course is gone
+tab 1
+close
+expect spaces == 3
+expect tabs == 2
+close
+close
+frames 3
+expect spaces == 2
+expect view == courses
+click "Artificial Neural Networks and Deep Learning"
+expect tabs == 1
+click Library
+move "item:tabs:Principles of Programming Languages"
+click "icon:Close the tabs of Principles of Programming Languages"
+frames 3
+expect spaces == 2
+expect space == Library
+expect tabs == 2
+
+# ---- stopping downloads
+view settings
+click "Recordings: Download"
+view courses
+click "item:Principles of Programming Languages"
+wait-until courses.recordings == 30 10
+wait-until courses.loading == false 10
+click Recordings
+click "icon:Transcribe: PPL lecture 30"
+wait-until courses.busy >= 3 10
+expect courses.busy == 3
+frames 5
+wait-for "icon:Stop: PPL lecture 30" 2
+frames 3
+screenshot shot_stop.png
+click "icon:Stop: PPL lecture 30"
+# its slides were for it alone
+expect courses.busy == 0
+wait-for "icon:Transcribe: PPL lecture 30" 2
+expect courses.opening == false
+expect tabs == 1
+# several: one of them, then the rest
+click "button:Select"
+click "PPL lecture 30"
+click "PPL lecture 29"
+click "PPL lecture 28"
+click "PPL lecture 27"
+click "button:Transcribe"
+expect view == new
+click "button:Start transcription"
+expect form.waiting == true
+frames 30
+tab "Principles of Programming"
+wait-for "icon:Stop: PPL lecture 28" 5
+click "icon:Stop: PPL lecture 28"
+frames 3
+wait-for "icon:Transcribe: PPL lecture 28" 2
+wait-for "icon:Stop: PPL lecture 29" 2
+expect form.waiting == true
+click "button:Stop all"
+expect courses.busy == 0
+expect form.waiting == false
+expect form.error == ""
+expect form.videos == 0
+expect job.state != running
+# lectures are taken in the order they were given, not in that of the page or of the clicks
+clear-videos
+add-video "dated/2026-03-02 b.mp4" "dated/2026-03-01 a.mp4" lecture.mp4 "dated/2026-03-03 c.mp4"
+expect form.lectures == "2026-03-01 a.mp4, 2026-03-02 b.mp4, lecture.mp4, 2026-03-03 c.mp4"
+clear-videos
+# materials
+click Materials
+click "B - Closures.pdf"
+wait-until courses.busy == 1 5
+click "icon:Stop: B - Closures.pdf"
+expect courses.busy == 0
+click "button:Download all"
+wait-until courses.busy == 2 5
+frames 3
+screenshot shot_stop_all.png
+click "button:Stop all"
+expect courses.busy == 0
+expect tabs == 1
+quit

@@ -17,6 +17,7 @@ typedef struct {
     int status;
     char label[256];         // latest human-readable step description
     bool no_speech;          // failed because its audio holds no speech
+    bool document;           // not a lecture: the document made of them all
 } RunVideo;
 
 typedef struct {
@@ -24,7 +25,7 @@ typedef struct {
     bool running, started, cancelled;
     int exit_code;
     double t_start, t_end, t_cancel;
-    RunVideo videos[RUN_MAX_VIDEOS];
+    RunVideo videos[RUN_MAX_VIDEOS + 1];   // and the document
     int nvideos;
     char out_dir[2048];
     char *lines[RUN_LOG_MAX];
@@ -36,6 +37,8 @@ typedef struct {
 // Starts `<shell> -lc 'exec "$0" "$@"' <electra> <args...>` so the user's login PATH is available.
 bool runner_start(Runner *r, const char *electra, const char *const *args, int nargs,
                   const char *const *videos, int nvideos, const char *out_dir, char *err, int errlen);
+// After runner_start: one more thing the job reports about, the document `name`
+void runner_add_document(Runner *r, const char *name);
 void runner_poll(Runner *r);
 void runner_cancel(Runner *r);
 void runner_free(Runner *r);

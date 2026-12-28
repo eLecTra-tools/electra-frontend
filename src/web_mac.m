@@ -384,6 +384,10 @@ int web_download(const char *url, const char *path) {
     d.state = WEB_BUSY;
     downloads[@(d.handle)] = d;
     [W.view startDownloadUsingRequest:[NSURLRequest requestWithURL:u] completionHandler:^(WKDownload *download) {
+        if (d.state != WEB_BUSY) {   // stopped before it began
+            [download cancel:^(NSData *resumeData) {}];
+            return;
+        }
         download.delegate = d;
         d.download = download;
     }];
@@ -408,7 +412,8 @@ void web_download_cancel(int handle) {
     ElectraDownload *d = downloads[@(handle)];
     if (!d) return;
     d.state = WEB_FAILED;
-    [d.download cancel:^(NSData *resumeData) {}];
+    NSString *partial = [d partial];
+    [d.download cancel:^(NSData *resumeData) { [NSFileManager.defaultManager removeItemAtPath:partial error:nil]; }];
     [downloads removeObjectForKey:@(handle)];
 }
 

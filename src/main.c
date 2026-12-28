@@ -9,6 +9,7 @@
 #include "input.h"
 #include "links.h"
 #include "platform.h"
+#include "llm.h"
 #include "session.h"
 #include "setup.h"
 #include "update.h"
@@ -134,7 +135,7 @@ void app_save_settings(void) {
     fprintf(f, "library=%s\ncourse=%s\nslides=%s\noutput=%s\nelectra=%s\n", A.library, A.course, A.slides, A.output, A.electra);
     fprintf(f, "force=%d\nforce_latex=%d\nskip_latex=%d\nsequential=%d\ndenoise=%d\nsidebar=%d\nvideo_speed=%g\nvoice=%d\n",
             A.opt_force, A.opt_force_latex, A.opt_skip_latex, A.opt_sequential, A.opt_denoise, A.sidebar_open, A.video_speed, A.voice);
-    fprintf(f, "zoom_enhance=%d\nzoom_split=%.3f\n", A.zoom_enhance, A.zoom_split);
+    fprintf(f, "zoom_enhance=%d\nzoom_split=%.3f\npane_split=%.3f\n", A.zoom_enhance, A.zoom_split, A.pane_split);
     if (A.last_zoom.width > 0)
         fprintf(f, "zoom_region=%.5f,%.5f,%.5f,%.5f\n", A.last_zoom.x, A.last_zoom.y, A.last_zoom.width, A.last_zoom.height);
     fclose(f);
@@ -145,6 +146,7 @@ static void load_settings(void) {
     A.sidebar_open = true;
     A.video_speed = 1;
     A.zoom_split = ZOOM_SPLIT;
+    A.pane_split = PANE_SPLIT;
     char path[PATH_LEN], line[PATH_LEN + 64];
     app_config_file(path, sizeof(path), "gui.conf");
     FILE *f = fopen(path, "r");
@@ -169,6 +171,7 @@ static void load_settings(void) {
             else if (!strcmp(k, "video_speed") && atof(v) > 0) A.video_speed = atof(v);
             else if (!strcmp(k, "voice")) A.voice = atoi(v) & (VOICE_NOISE | VOICE_LEVEL | VOICE_CLARITY);
             else if (!strcmp(k, "zoom_enhance")) A.zoom_enhance = atoi(v) != 0;
+            else if (!strcmp(k, "pane_split") && atof(v) > 0.05 && atof(v) < 0.95) A.pane_split = (float)atof(v);
             else if (!strcmp(k, "zoom_split")) A.zoom_split = clamp_split((float)atof(v));
             else if (!strcmp(k, "zoom_region")) {
                 Rectangle z;
@@ -195,6 +198,13 @@ static void load_settings(void) {
 }
 
 void app_config_path(char *out, int outlen) { app_config_file(out, outlen, "config"); }
+
+void app_save_config(void) {
+    char path[PATH_LEN], err[256] = "";
+    app_config_path(path, sizeof(path));
+    if (!config_save(&CFG, path, err, sizeof(err))) toast(true, "%s", err);
+    app_config_changed();
+}
 
 void app_config_changed(void) {
     snprintf(A.llm, sizeof(A.llm), "%s", CFG.llm_cli[0] ? CFG.llm_cli : "not configured");
@@ -250,7 +260,74 @@ const char *app_copied_text(void) { return copied ? copied : ""; }
 
 /* ================================================================ tabs */
 
+static void remember_position(void);
+
 Tab *app_active_tab(void) { return A.ntabs ? &A.tabs[A.active] : NULL; }
+
+static int beside_index(void) {
+    for (int i = 0; i < A.ntabs; i++) if (A.tabs[i].beside) return i;
+    return -1;
+}
+
+Tab *app_beside_tab(void) {
+    int i = beside_index();
+    return i >= 0 && i != A.active ? &A.tabs[i] : NULL;
+}
+
+void app_close_beside(void) {
+    for (int i = 0; i < A.ntabs; i++) A.tabs[i].beside = A.tabs[i].front = false;
+}
+
+// Tabs are chosen, moved and closed all over the app by their index in A.active; this makes sense of it
+// for the two sides. Choosing the tab beside swaps the two roles, and each stays on its side. When
+// the active one was closed, the other is shown alone.
+static void settle_panes(void) {
+    int c = beside_index(), front = -1;
+    if (c < 0) return;
+    for (int i = 0; i < A.ntabs; i++) if (A.tabs[i].front) front = i;
+    if (front < 0) {
+        A.active = c;
+        app_close_beside();
+        return;
+    }
+    if (A.active == c) {
+        A.tabs[c].beside = false;
+        A.tabs[front].beside = true;
+        A.beside_left = !A.beside_left;
+        c = front;
+    }
+    if (A.tabs[c].kind == TAB_COURSE && A.tabs[A.active].kind == TAB_COURSE) {   // one course page is open at a time
+        app_close_beside();
+        return;
+    }
+    for (int i = 0; i < A.ntabs; i++) A.tabs[i].front = i == A.active;
+}
+
+void app_open_beside(int i, bool left) {
+    if (i < 0 || i >= A.ntabs || A.ntabs < 2) return;
+    int other = i;
+    if (i == A.active) {   // the one shown goes to that side, next to the one beside it or its neighbor
+        other = beside_index();
+        if (other < 0 || other == i) other = i > 0 ? i - 1 : i + 1;
+        left = !left;
+    }
+    if (A.tabs[other].kind == TAB_COURSE && A.tabs[A.active].kind == TAB_COURSE) {
+        toast(true, "Two course pages cannot be shown side by side", NULL);
+        return;
+    }
+    app_close_beside();
+    A.tabs[other].beside = true;
+    A.tabs[A.active].front = true;
+    A.beside_left = left;
+}
+
+// The keyboard goes to the other side
+static void focus_other_pane(void) {
+    int c = beside_index();
+    if (c < 0 || c == A.active) return;
+    A.active = c;
+    settle_panes();
+}
 
 const char *app_tab_title(const Tab *t) {
     return t->kind == TAB_PDF ? pdf_title(t->pdf) : t->kind == TAB_VIDEO ? video_title(t->video)
@@ -259,6 +336,95 @@ const char *app_tab_title(const Tab *t) {
 const char *app_tab_path(const Tab *t) {
     return t->kind == TAB_PDF ? pdf_path(t->pdf) : t->kind == TAB_VIDEO ? video_path(t->video)
          : t->kind == TAB_COURSE ? t->course->path : t->pending->path;
+}
+
+/* ---- groups of tabs */
+
+int app_space_tabs(int k) { return k == A.space ? A.ntabs : A.spaces[k].ntabs; }
+
+void app_swap_space(int k) {
+    if (k == A.space || k < 0 || k >= A.nspaces) return;
+    Space *from = &A.spaces[A.space], *to = &A.spaces[k];
+    memcpy(from->tabs, A.tabs, sizeof(A.tabs));
+    from->ntabs = A.ntabs;
+    from->active = A.active;
+    from->beside_left = A.beside_left;
+    memcpy(A.tabs, to->tabs, sizeof(A.tabs));
+    A.ntabs = to->ntabs;
+    A.active = to->active;
+    A.beside_left = to->beside_left;
+    A.space = k;
+}
+
+int app_make_space(int id, const char *name) {
+    for (int k = 0; k < A.nspaces; k++) if (A.spaces[k].id == id) return k;
+    if (A.nspaces == MAX_SPACES) return -1;
+    Space *s = &A.spaces[A.nspaces];
+    memset(s, 0, sizeof(*s));
+    s->id = id;
+    snprintf(s->name, sizeof(s->name), "%s", name);
+    return A.nspaces++;
+}
+
+static void drop_space(int k) {   // an empty one, not shown
+    memmove(&A.spaces[k], &A.spaces[k + 1], sizeof(Space) * (size_t)(A.nspaces - k - 1));
+    A.nspaces--;
+    if (A.space > k) A.space--;
+}
+
+static void save_stream_position(Video *v);
+
+void app_enter_space(int k) {
+    if (k == A.space || k < 0 || k >= A.nspaces) return;
+    for (int i = 0; i < A.ntabs; i++) {   // nothing plays, nor uses the graphics memory, out of sight
+        Tab *t = &A.tabs[i];
+        t->held = t->dragged = false;
+        t->slide = 0;
+        if (t->kind == TAB_PDF) pdf_release(t->pdf);
+        if (t->kind != TAB_VIDEO) continue;
+        save_stream_position(t->video);
+        video_pause(t->video);
+    }
+    A.speed_menu = A.voice_menu = A.find_open = false;
+    app_swap_space(k);
+    for (int i = 0; i < A.ntabs; i++) if (A.tabs[i].kind == TAB_VIDEO) video_set_voice(A.tabs[i].video, A.voice);
+    if (!A.sidebar_open) toast(false, "Tabs of %s", k ? A.spaces[k].name : "the library");   // the sidebar tells otherwise
+}
+
+// Every frame: a course whose last tab was closed has no group any more
+static void tidy_spaces(void) {
+    for (int k = A.nspaces - 1; k > 0; k--) if (k != A.space && !A.spaces[k].ntabs) drop_space(k);
+    if (!A.space || A.ntabs) return;
+    int gone = A.space;
+    bool looking = A.view == VIEW_LIBRARY;
+    app_swap_space(0);
+    drop_space(gone);
+    if (looking) A.view = VIEW_COURSES;   // where another one is chosen
+}
+
+void app_close_space(int k) {
+    if (k <= 0 || k >= A.nspaces) return;
+    int was = A.space;
+    app_swap_space(k);
+    while (A.ntabs) app_close_tab(A.ntabs - 1);
+    if (was != k) app_swap_space(was);
+    tidy_spaces();
+}
+
+void app_close_file(const char *path) {
+    int was = A.space;
+    for (int k = 0; k < A.nspaces; k++) {
+        app_swap_space(k);
+        for (int i = A.ntabs - 1; i >= 0; i--)
+            if (A.tabs[i].kind == TAB_VIDEO && !strcmp(video_path(A.tabs[i].video), path)) app_close_tab(i);
+    }
+    app_swap_space(was);
+}
+
+bool app_open_for(const char *course, const char *path, int page, double seconds) {
+    remember_position();
+    for (int k = 1; course[0] && k < A.nspaces; k++) if (!strcmp(A.spaces[k].name, course)) app_enter_space(k);
+    return app_open(path, page, seconds, false);
 }
 
 static const char *VIEW_PATHS[] = { NULL, "view:new", "view:courses", "view:settings" };   // by VIEW_*
@@ -272,12 +438,13 @@ static bool current_place(HistEntry *h) {
     else return false;
     h->scroll = t && t->kind == TAB_PDF ? pdf_scroll(t->pdf) : 0;
     h->time = t && t->kind == TAB_VIDEO ? video_time(t->video) : -1;
+    h->space = A.spaces[A.space].id;
     return true;
 }
 
 // The same place: same document or view, and for a PDF about the same scroll
 static bool same_place(const HistEntry *a, const HistEntry *b) {
-    return !strcmp(a->path, b->path) && fabsf(a->scroll - b->scroll) < 50;
+    return !strcmp(a->path, b->path) && (a->space == b->space || !strncmp(a->path, "view:", 5)) && fabsf(a->scroll - b->scroll) < 50;
 }
 
 // Before going somewhere else: where the user was goes on the history (Back returns there). The
@@ -305,6 +472,7 @@ static void push_history_at(const char *path, float scroll) {
     snprintf(h->path, PATH_LEN, "%s", path);
     h->scroll = scroll;
     h->time = -1;
+    h->space = A.spaces[A.space].id;
 }
 
 static int find_tab(const char *path) {
@@ -326,7 +494,7 @@ static void save_stream_position(Video *v) {
 }
 
 // A course recording finished opening (or reopened with a fresh link after its old one broke)
-static void add_stream(StreamReady *s) {
+static void place_stream(StreamReady *s, bool in_sight) {
     int j = -1;   // the tab waiting for it
     for (int k = 0; k < A.ntabs; k++)
         if (A.tabs[k].kind == TAB_LOADING && !A.tabs[k].pending->failed && !strcmp(A.tabs[k].pending->key, s->key)) j = k;
@@ -342,13 +510,14 @@ static void add_stream(StreamReady *s) {
             return;
         }
         Pending *p = A.tabs[j].pending;
-        A.tabs[j] = (Tab){ .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title), .zoom = p->zoom, .zoom_on = p->zoom_on };
+        A.tabs[j] = (Tab){ .kind = TAB_VIDEO, .video = video_wrap(s->dec, s->path, s->title), .zoom = p->zoom, .zoom_on = p->zoom_on,
+                            .beside = A.tabs[j].beside, .front = A.tabs[j].front };
         free(p);
         Video *v = A.tabs[j].video;
         video_set_speed(v, A.video_speed);
         video_set_voice(v, A.voice);
         if (s->seconds > 0) video_seek(v, s->seconds);
-        if (active && !paused) {   // plays when it is in front, waits when another tab was chosen meanwhile
+        if (active && !paused && in_sight) {   // plays when it is in front, waits when another tab was chosen meanwhile
             video_play(v);
             A.last_activity = GetTime();
         }
@@ -381,16 +550,43 @@ static void add_stream(StreamReady *s) {
     A.last_activity = GetTime();
 }
 
+static void add_stream(StreamReady *s) {
+    int was = A.space, home = -1;
+    for (int n = 0; n < A.nspaces && home < 0; n++) {
+        int k = (was + n) % A.nspaces;   // the group shown first
+        const Tab *tabs = k == was ? A.tabs : A.spaces[k].tabs;
+        for (int i = 0; i < app_space_tabs(k); i++) {
+            const Tab *t = &tabs[i];
+            if (s->replace ? t->kind == TAB_VIDEO && !strcmp(video_path(t->video), s->path) && video_failed(t->video)
+                           : t->kind == TAB_LOADING && !t->pending->failed && !strcmp(t->pending->key, s->key)) home = k;
+        }
+    }
+    if (home >= 0) app_swap_space(home);
+    place_stream(s, home < 0 || home == was);
+    app_swap_space(was);
+}
+
 // The index in CO.courses of the course with this id, -1 if it is not in the list
 static int course_index(int id) {
     for (int i = 0; i < CO.ncourses; i++) if (CO.courses[i].id == id) return i;
     return -1;
 }
 
-void app_open_course(int i) {
+static void open_course(int i, bool remember) {
     if (i < 0 || i >= CO.ncourses) return;
     char path[32];
     snprintf(path, sizeof(path), "course:%d", CO.courses[i].id);
+    int group = app_make_space(CO.courses[i].id, CO.courses[i].name);
+    if (group < 0) {
+        toast(true, "Too many open courses; close one first", NULL);
+        return;
+    }
+    if (group != A.space) {
+        if (remember) remember_position();
+        remember = false;   // the place left is in the other group
+        app_enter_space(group);
+        A.view = VIEW_LIBRARY;
+    }
     int k = find_tab(path);
     if (k < 0) {
         if (A.ntabs == MAX_TABS) {
@@ -402,15 +598,34 @@ void app_open_course(int i) {
         c->id = CO.courses[i].id;
         snprintf(c->path, sizeof(c->path), "%s", path);
         snprintf(c->name, sizeof(c->name), "%s", CO.courses[i].name);
-        remember_position();
-        k = insert_tab((Tab){ .kind = TAB_COURSE, .course = c });
-    } else if (k != A.active || A.view != VIEW_LIBRARY) {
+        if (remember) remember_position();
+        memmove(&A.tabs[1], &A.tabs[0], sizeof(Tab) * (size_t)A.ntabs++);   // the first of its group
+        A.tabs[k = 0] = (Tab){ .kind = TAB_COURSE, .course = c };
+    } else if (remember && (k != A.active || A.view != VIEW_LIBRARY)) {
         remember_position();
     }
     A.active = k;
     A.view = VIEW_LIBRARY;
     A.tabs[k].course->quiet = false;
     courses_open(i, true);   // shown as saved when it was read moments ago
+}
+
+void app_open_course(int i) { open_course(i, true); }
+
+// A PDF written again while it is open (notes made anew, a document built again) is shown as it is now
+static void refresh_pdf(Tab *t) {
+    if (t->kind != TAB_PDF || !pdf_outdated(t->pdf)) return;
+    PdfDoc *fresh = pdf_reload(t->pdf);
+    if (!fresh) return;
+    t->pdf = fresh;
+    toast(false, "%s has changed: showing the new version", pdf_title(fresh));
+}
+
+static void refresh_pdfs(void) {
+    static double at;
+    if (GetTime() - at < 1 || IsMouseButtonDown(MOUSE_BUTTON_LEFT)) return;
+    at = GetTime();
+    for (int i = 0; i < A.ntabs; i++) refresh_pdf(&A.tabs[i]);
 }
 
 // Opens path (PDF or video) in a tab, jumping to page / seeking to seconds when >= 0
@@ -422,7 +637,7 @@ bool app_open(const char *path, int page, double seconds, bool remember) {
             toast(true, "That course is not in your course list any more", NULL);
             return false;
         }
-        app_open_course(i);
+        open_course(i, false);   // remembered above, if it is to be
         return true;
     }
     bool is_video = is_video_file(path);
@@ -456,6 +671,7 @@ bool app_open(const char *path, int page, double seconds, bool remember) {
     }
     A.active = i;
     Tab *t = &A.tabs[i];
+    refresh_pdf(t);
     if (t->kind == TAB_PDF && page >= 0) pdf_goto_page(t->pdf, page);
     if (t->kind == TAB_VIDEO) {
         if (seconds >= 0) video_seek(t->video, seconds);
@@ -498,10 +714,18 @@ void app_go_back(void) {
             for (int v = 1; v < 4; v++) if (!strcmp(h.path, VIEW_PATHS[v])) A.view = v;
             return;
         }
+        int was = A.space, group = 0;   // to the group it was in, opened again if it was closed
+        if (h.space) {
+            int c = course_index(h.space);
+            for (int k = 1; k < A.nspaces; k++) if (A.spaces[k].id == h.space) group = k;
+            if (!group && c >= 0) group = app_make_space(h.space, CO.courses[c].name);
+        }
+        app_enter_space(group < 0 ? 0 : group);
         bool reopening = courses_is_stream(h.path) && find_tab(h.path) < 0;
         if (reopening) A.back_opening = true;   // its loading tab is no new place on the history
         if (!app_open(h.path, -1, h.time, false)) {
             A.back_opening = false;
+            app_enter_space(was);
             continue;
         }
         Tab *t = app_active_tab();
@@ -575,6 +799,7 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
 void app_follow_link(const char *uri, const char *doc_path) {
     LinkTarget t;
     parse_link(uri, doc_path, &t);
+    if ((t.kind == LK_VIDEO || t.kind == LK_PDF) && A.view == VIEW_LIBRARY) focus_other_pane();   // the notes stay in sight
     switch (t.kind) {
     case LK_VIDEO:
         if (courses_is_stream(t.path)) app_open(t.path, -1, t.seconds, true);   // a recording on Webex
@@ -604,6 +829,37 @@ void app_follow_link(const char *uri, const char *doc_path) {
 static char job_videos[RUN_MAX_VIDEOS][PATH_LEN];
 static char job_out[PATH_LEN], job_slides[PATH_LEN];
 
+bool app_is_notes(const char *path) { return ends_with_ci(path, ".tex"); }
+
+bool app_notes_tex(const char *pdf, char *out, size_t outlen) {   // <dir>/<name>.pdf -> <dir>/generated/<name>/<name>.tex
+    const char *slash = strrchr(pdf, '/');
+    if (!slash || !ends_with_ci(pdf, ".pdf")) return false;
+    int name = (int)strlen(slash + 1) - 4;
+    snprintf(out, outlen, "%.*s/generated/%.*s/%.*s.tex", (int)(slash - pdf), pdf, name, slash + 1, name, slash + 1);
+    return FileExists(out);
+}
+
+void app_doc_base(char *out, size_t outlen) {   // as course_book.py names it
+    const char *s = A.doc_name + strspn(A.doc_name, " .");
+    snprintf(out, outlen, "%s", s);
+    for (char *p = out; *p; p++) if (strchr("/:\\", *p)) *p = '-';
+    for (size_t n = strlen(out); n > 0 && strchr(" .", out[n - 1]);) out[--n] = '\0';
+}
+
+bool app_doc_outline(char *out, size_t outlen) {
+    char base[sizeof(A.doc_name)], dir[PATH_LEN];
+    app_doc_base(base, sizeof(base));
+    if (!base[0] || !A.output[0]) return false;
+    make_abs(A.output, dir, sizeof(dir));
+    char pdf[PATH_LEN + 256], copy[PATH_LEN + 512];
+    snprintf(pdf, sizeof(pdf), "%s/%s.pdf", dir, base);
+    snprintf(copy, sizeof(copy), "%s/generated/books/%s/%s.pdf", dir, base, base);
+    snprintf(out, outlen, "%s/generated/books/%s/outline.txt", dir, base);
+    return FileExists(out) && (FileExists(pdf) || !FileExists(copy));   // deleted by the user: a new one, as course_book.py does
+}
+
+#define MAX_ARGS (2 * RUN_MAX_VIDEOS + 20)
+
 // Builds electra's argument list from the form; returns the count
 static int build_args(const char **args) {
     int n = 0;
@@ -622,11 +878,22 @@ static int build_args(const char **args) {
     if (A.opt_skip_latex) args[n++] = "--skip-latex";
     if (A.opt_sequential) args[n++] = "--sequential";
     if (A.opt_denoise) args[n++] = "--denoise";
-    args[n++] = "--";
-    for (int i = 0; i < A.nvideos; i++) {
-        make_abs(A.videos[i], job_videos[i], PATH_LEN);
-        args[n++] = job_videos[i];
+    for (int i = 0; i < A.nvideos; i++) make_abs(A.videos[i], job_videos[i], PATH_LEN);
+    static char doc[sizeof(A.doc_name)];
+    app_doc_base(doc, sizeof(doc));
+    if (A.opt_document && doc[0]) {
+        args[n++] = "--document";
+        args[n++] = doc;
     }
+    if ((A.opt_document && doc[0]) || A.opt_force_latex) {
+        for (int i = 0; i < A.nvideos; i++) {
+            if (!app_is_notes(job_videos[i])) continue;
+            args[n++] = "--notes";
+            args[n++] = job_videos[i];
+        }
+    }
+    args[n++] = "--";
+    for (int i = 0; i < A.nvideos; i++) if (!app_is_notes(job_videos[i])) args[n++] = job_videos[i];
     return n;
 }
 
@@ -651,7 +918,7 @@ static void append_quoted(char *out, size_t outlen, const char *s) {
 }
 
 void app_command_preview(char *out, size_t outlen) {
-    const char *args[RUN_MAX_VIDEOS + 16];
+    const char *args[MAX_ARGS];
     int n = build_args(args);
     snprintf(out, outlen, "%s", A.electra);
     for (int i = 0; i < n; i++) append_quoted(out, outlen, args[i]);
@@ -660,16 +927,32 @@ void app_command_preview(char *out, size_t outlen) {
 bool app_start_job(void) {
     A.form_error[0] = '\0';
     trim(A.course);
+    char doc[sizeof(A.doc_name)] = "", outline[PATH_LEN + 256];
+    if (A.opt_document) app_doc_base(doc, sizeof(doc));
+    int notes = 0;
+    bool same_name = false;   // the document's PDF would take a lecture's place
+    for (int i = 0; i < A.nvideos; i++) {
+        const char *b = base_name(A.videos[i]), *dot = strrchr(b, '.');
+        notes += app_is_notes(A.videos[i]);
+        same_name |= doc[0] && strlen(doc) == (dot ? (size_t)(dot - b) : strlen(b)) && !strncmp(b, doc, strlen(doc));
+    }
+    A.start_waiting = false;
     if (A.run.running) snprintf(A.form_error, sizeof(A.form_error), "A transcription is already running.");
     else if (!A.course[0]) snprintf(A.form_error, sizeof(A.form_error), "Enter the course name.");
-    else if (A.nvideos == 0) snprintf(A.form_error, sizeof(A.form_error), "Add at least one lecture video.");
+    else if (A.opt_document && !doc[0]) snprintf(A.form_error, sizeof(A.form_error), "Give the document a name.");
+    else if (same_name) snprintf(A.form_error, sizeof(A.form_error), "A lecture has the document's name: choose another one.");
+    else if (A.opt_document && A.opt_skip_latex) snprintf(A.form_error, sizeof(A.form_error), "One document needs the notes: turn off Skip LaTeX.");
+    else if (A.nvideos == 0 && !(A.opt_document && app_doc_outline(outline, sizeof(outline))))
+        snprintf(A.form_error, sizeof(A.form_error), "Add at least one lecture video.");
+    else if (notes && !A.opt_document && !A.opt_force_latex)
+        snprintf(A.form_error, sizeof(A.form_error), "Notes are there: choose One document, or Rebuild LaTeX only.");
     else if (!A.output[0]) snprintf(A.form_error, sizeof(A.form_error), "Choose an output folder.");
     else if (!A.opt_skip_latex && setup_bundled()[0] && !CFG.llm_cli[0]) snprintf(A.form_error, sizeof(A.form_error), "Choose the notes writer in Settings.");
     else if (setup_electra(A.electra) != A.electra && setup_state() != SETUP_READY && setup_state() != SETUP_NONE)
         snprintf(A.form_error, sizeof(A.form_error), "Download LaTeX and the speech model first (above).");
     if (A.form_error[0]) return false;
 
-    const char *args[RUN_MAX_VIDEOS + 16];
+    const char *args[MAX_ARGS];
     int n = build_args(args);
     const char *vids[RUN_MAX_VIDEOS];
     for (int i = 0; i < A.nvideos; i++) vids[i] = job_videos[i];
@@ -678,37 +961,93 @@ bool app_start_job(void) {
         snprintf(A.form_error, sizeof(A.form_error), "%s", err);
         return false;
     }
+    if (doc[0]) runner_add_document(&A.run, doc);
+    snprintf(A.run_course, sizeof(A.run_course), "%s", A.course);
+    for (int i = 0; i < A.run.nvideos; i++) {   // notes there are, but to write again
+        RunVideo *v = &A.run.videos[i];
+        if (!app_is_notes(v->video) || !(A.opt_force || A.opt_force_latex)) continue;
+        v->status = RV_PENDING;
+        v->stage = 0;
+        snprintf(v->label, sizeof(v->label), "Waiting");
+    }
     A.log_follow = true;
     A.cards_scroll = 0;
     app_save_settings();
     return true;
 }
 
+// Start: at once, or when the recordings on their way have arrived
+static void request_start(void) {
+    if (!courses_transcribe_pending()) {
+        app_start_job();
+        return;
+    }
+    A.form_error[0] = '\0';
+    A.start_waiting = true;
+    A.handed = A.expected = 0;
+}
+
+static void poll_start(void) {
+    if (!A.start_waiting) return;
+    int pending = courses_transcribe_pending();
+    if (A.handed + pending > A.expected) A.expected = A.handed + pending;
+    if (pending || A.run.running) return;
+    A.start_waiting = false;
+    if (!A.expected) return;   // they were all stopped
+    if (A.handed >= A.expected) app_start_job();
+    else snprintf(A.form_error, sizeof(A.form_error), "%d of the recordings did not arrive. Start goes on without.", A.expected - A.handed);
+}
+
+static void drop_video(int i) {
+    memmove(A.videos[i], A.videos[i + 1], (size_t)(A.nvideos - i - 1) * PATH_LEN);
+    A.nvideos--;
+}
+
 static void on_job_finished(void) {
     // the notes of each recording are remembered (the Courses view links them)
     int made = 0;
+    const RunVideo *doc = NULL;
     for (int i = 0; i < A.run.nvideos; i++) {
         const RunVideo *rv = &A.run.videos[i];
+        if (rv->document) doc = rv;
         char pdf[PATH_LEN + 520];
         snprintf(pdf, sizeof(pdf), "%s/%s.pdf", A.run.out_dir, rv->base);
-        if (rv->status != RV_DONE || !FileExists(pdf)) continue;
+        if (rv->document || app_is_notes(rv->video) || rv->status != RV_DONE || !FileExists(pdf)) continue;
         courses_note_made(rv->video, pdf);
         made++;
     }
-    // the sound read from a stream is not kept once its notes are written
+    bool doc_made = doc && doc->status == RV_DONE;
+    // the sound read from a stream is not kept once its notes are written. While the document is
+    // still to be made, the notes take its place in the form
     for (int i = 0; i < A.run.nvideos; i++) {
         const RunVideo *rv = &A.run.videos[i];
-        if (rv->status != RV_DONE || !courses_is_temp(rv->video)) continue;
-        courses_forget_temp(rv->video);
+        if (rv->document || rv->status != RV_DONE) continue;
+        bool temp = courses_is_temp(rv->video), notes = app_is_notes(rv->video);
+        if (temp) courses_forget_temp(rv->video);
         for (int k = 0; k < A.nvideos; k++) {
             if (strcmp(A.videos[k], rv->video) != 0) continue;
-            memmove(A.videos[k], A.videos[k + 1], (size_t)(A.nvideos - k - 1) * PATH_LEN);
-            A.nvideos--;
+            char pdf[PATH_LEN + 520], tex[2 * PATH_LEN];
+            snprintf(pdf, sizeof(pdf), "%s/%s.pdf", A.run.out_dir, rv->base);
+            if (temp && doc && !doc_made && app_notes_tex(pdf, tex, sizeof(tex)) && strlen(tex) < PATH_LEN) strcpy(A.videos[k], tex);
+            else if (temp || (notes && (doc_made || !doc))) drop_video(k);
             break;
+        }
+    }
+    if (doc_made) {
+        char pdf[PATH_LEN + 520];
+        snprintf(pdf, sizeof(pdf), "%s/%s.pdf", A.run.out_dir, doc->base);
+        courses_document_made(A.run_course, pdf);
+        char base[sizeof(A.doc_name)];
+        app_doc_base(base, sizeof(base));
+        if (!strcmp(base, doc->base)) {   // the form is ready for something else
+            A.opt_document = false;
+            A.doc_name[0] = '\0';
         }
     }
     int failed = runner_count(&A.run, RV_FAILED);
     if (A.run.cancelled) toast(false, "Transcription cancelled", NULL);
+    else if (doc_made && A.run.exit_code == 0) toast(false, "The document is ready: %s", doc->base);
+    else if (doc_made) toast(true, "The document is ready, but lectures that failed are not in it", NULL);
     else if (A.run.exit_code == 0 && failed == 0 && made) {
         char where[PATH_LEN];
         const char *home = getenv("HOME");
@@ -726,18 +1065,33 @@ static void on_job_finished(void) {
     else if (!strcmp(lib, A.run.out_dir)) app_scan_library();
 }
 
+static bool dated(const char *name) {   // "2026-11-19 ..."
+    for (int i = 0; i < 10; i++) if (i == 4 || i == 7 ? name[i] != '-' : !isdigit((unsigned char)name[i])) return false;
+    return true;
+}
+
 void app_add_video(const char *path) {
     if (A.nvideos >= RUN_MAX_VIDEOS) return;
     char abs[PATH_LEN];
     make_abs(path, abs, sizeof(abs));
+    char tex[2 * PATH_LEN];
+    if (app_notes_tex(abs, tex, sizeof(tex)) && strlen(tex) < sizeof(abs)) strcpy(abs, tex);   // the PDF of a lecture's notes
     for (int i = 0; i < A.nvideos; i++) if (!strcmp(A.videos[i], abs)) return;
-    snprintf(A.videos[A.nvideos++], PATH_LEN, "%s", abs);
+    // by date, when the names begin with it (as recordings' do): they are chosen from a list that has the
+    // latest first, and arrive as their downloads end. The others stay as they were added
+    int at = A.nvideos;
+    if (dated(base_name(abs))) while (at > 0 && dated(base_name(A.videos[at - 1])) && strcmp(base_name(A.videos[at - 1]), base_name(abs)) > 0) at--;
+    memmove(A.videos[at + 1], A.videos[at], (size_t)(A.nvideos - at) * PATH_LEN);
+    snprintf(A.videos[at], PATH_LEN, "%s", abs);
+    A.nvideos++;
 }
 
 void app_form_course(const char *course) {
     bool other = strcmp(A.course, course) != 0;
     if (other) {
         A.nvideos = 0;
+        A.opt_document = false;
+        A.doc_name[0] = '\0';
         A.slides[0] = '\0';
         snprintf(A.course, sizeof(A.course), "%s", course);
     }
@@ -936,6 +1290,13 @@ static bool skip_button(Rectangle r, int dir) {
     return ui_clicked(r, dir < 0 ? "Back 10 seconds" : "Forward 10 seconds");
 }
 
+static void show_space(int k) {
+    if (k == A.space && A.view == VIEW_LIBRARY) return;
+    remember_position();
+    app_enter_space(k);
+    A.view = VIEW_LIBRARY;
+}
+
 static void handle_shortcuts(void) {
     bool text = ui_text_focused();
     Tab *t = app_active_tab();
@@ -960,7 +1321,14 @@ static void handle_shortcuts(void) {
     if (text || !inp_mod()) return;
     // Cmd+\ or Cmd+Alt+S (like Preview) toggles the sidebar
     if (inp_key_pressed(KEY_BACKSLASH) || (inp_key_down(KEY_LEFT_ALT) && inp_key_pressed(KEY_S))) app_set_sidebar(!A.sidebar_open);
-    if (inp_key_pressed(KEY_ONE)) A.view = VIEW_LIBRARY;
+    if (inp_key_pressed(KEY_ONE)) show_space(0);
+    if (inp_key_down(KEY_LEFT_ALT) && A.nspaces > 1) {   // Cmd+Alt+Right, Left: the next group of tabs, the one before
+        int step = inp_key_pressed(KEY_RIGHT) ? 1 : inp_key_pressed(KEY_LEFT) ? A.nspaces - 1 : 0;
+        if (step) {
+            show_space((A.space + step) % A.nspaces);
+            return;
+        }
+    }
     if (inp_key_pressed(KEY_TWO)) A.view = VIEW_NEW;
     if (inp_key_pressed(KEY_THREE)) A.view = VIEW_COURSES;
     if (inp_key_pressed(KEY_COMMA)) A.view = VIEW_SETTINGS;
@@ -978,12 +1346,57 @@ static void handle_shortcuts(void) {
 /* ================================================================ sidebar */
 
 static void nav_item(Rectangle r, const char *label, int icon, int view) {
-    bool active = A.view == view, hover = ui_hover(r);
+    bool active = A.view == view && (view != VIEW_LIBRARY || !A.space), hover = ui_hover(r);
     if (active || hover) ui_rounded(r, 0.25f, active ? T.surface : (Color){ 255, 255, 255, 10 });
     if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
     ui_icon(icon, (Rectangle){ r.x + 12, r.y + (r.height - 16) / 2, 16, 16 }, active ? T.accent : T.muted);
     ui_text_in(active ? F.bold : F.ui, label, (Rectangle){ r.x + 38, r.y, r.width - 70, r.height }, 0, active ? T.text : T.muted);
-    if (ui_clicked(r, label)) A.view = view;
+    if (!ui_clicked(r, label)) return;
+    if (view == VIEW_LIBRARY) show_space(0);
+    else A.view = view;
+}
+
+// The open courses, under Courses: a click shows a course's tabs. Returns the height they take.
+static float draw_spaces(Rectangle r) {
+    static float scroll;
+    int n = A.nspaces - 1;
+    if (n <= 0) return 0;
+    const float row = 30;
+    Rectangle list = { r.x, r.y, r.width, fminf(n, 5) * row };
+    if (ui_hover(list)) scroll -= inp_scroll().y;
+    scroll = fmaxf(0, fminf(scroll, n * row - list.height));
+    int close = -1;
+    ui_clip(list);
+    DrawRectangleRec((Rectangle){ r.x + 19, r.y, 1, list.height }, T.border);
+    for (int k = 1; k < A.nspaces; k++) {
+        Rectangle it = { r.x + 28, r.y + (k - 1) * row - scroll, r.width - 28, row - 2 };
+        if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
+        bool shown = k == A.space && A.view == VIEW_LIBRARY, hover = ui_hover(it), visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+        const char *name = A.spaces[k].name;
+        if (shown || hover) ui_rounded(it, 0.25f, shown ? T.surface : (Color){ 255, 255, 255, 10 });
+        Rectangle x = { it.x + it.width - 26, it.y + 2, 24, 24 };
+        char label[300], count[16];
+        snprintf(label, sizeof(label), "Close the tabs of %s", name);
+        bool on_x = hover && ui_hover(x);
+        ui_text_in(shown ? F.bold : F.ui, name, (Rectangle){ it.x + 10, it.y, it.width - 40, it.height }, 0, shown ? T.text : T.muted);
+        if (hover) {
+            if (ui_icon_button(x, ICON_X, label, true)) close = k;
+            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            if (!on_x) ui_tooltip(name);
+        } else {
+            snprintf(count, sizeof(count), "%d", app_space_tabs(k));
+            ui_text_in(F.small, count, (Rectangle){ x.x, x.y, x.width - 6, x.height }, 2, T.faint);
+        }
+        snprintf(label, sizeof(label), "tabs:%s", name);
+        if (on_x) {
+            if (visible) ui_register("item", label, NULL, it, true);
+        } else if (ui_clicked(it, visible ? label : NULL)) {
+            show_space(k);
+        }
+    }
+    ui_unclip();
+    if (close > 0) app_close_space(close);
+    return list.height + 6;
 }
 
 static bool update_restart;   // the user asked to restart into the new version
@@ -1040,6 +1453,7 @@ static void draw_sidebar(Rectangle r) {
     nav_item(cr, "Courses", ICON_COURSES, VIEW_COURSES);
     if (CO.loading || CO.course_loading || CO.opening[0]) ui_spinner((Vector2){ cr.x + cr.width - 18, cr.y + cr.height / 2 }, 7, T.accent);
     y += 38;
+    y += draw_spaces((Rectangle){ r.x + 10, y, r.width - 20, 0 });
     nav_item((Rectangle){ r.x + 10, y, r.width - 20, 34 }, "Settings", ICON_GEAR, VIEW_SETTINGS);
     y += 50;
 
@@ -1071,7 +1485,7 @@ static void draw_sidebar(Rectangle r) {
     if (content <= list.height) A.lib_scroll = 0;
 
     Tab *cur = app_active_tab();
-    BeginScissorMode((int)fmaxf(0, list.x), (int)list.y, (int)(list.width + fminf(0, list.x)), (int)list.height);
+    ui_clip((Rectangle){ fmaxf(0, list.x), list.y, list.width + fminf(0, list.x), list.height });
     for (int i = 0; i < A.nlib; i++) {
         Rectangle it = { r.x + 10, list.y + i * (item_h + 2) - A.lib_scroll, r.width - 20, item_h };
         if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
@@ -1088,7 +1502,7 @@ static void draw_sidebar(Rectangle r) {
         bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
         if (ui_clicked(it, visible ? A.lib[i].name : NULL) && ui_hover(list)) app_open(A.lib[i].path, -1, -1, true);
     }
-    EndScissorMode();
+    ui_unclip();
 }
 
 /* ================================================================ library view */
@@ -1106,8 +1520,11 @@ static void move_tab(int from, int to, float tab_w) {
     }
 }
 
+// Dragged well below the bar, a tab is on its way to one side of the view
+static bool below_bar(Rectangle bar) { return inp_mouse().y > bar.y + bar.height + 30; }
+
 // The tab being dragged goes to the place nearest the pointer. Returns whether one is (its release
-// is not a click). The tab shown stays the same.
+// is not a click). The tab shown stays the same. Dropped over the view, it is shown on that side.
 static bool drag_tabs(Rectangle r, float tab_w) {
     float mx = inp_mouse().x, first = r.x + 8;
     for (int i = 0; i < A.ntabs; i++) A.tabs[i].slide *= expf(-GetFrameTime() * 18);
@@ -1118,12 +1535,16 @@ static bool drag_tabs(Rectangle r, float tab_w) {
         bool dragged = t->dragged;
         if (dragged) {
             float x = fmaxf(0, fminf(mx - t->grab - first, (A.ntabs - 1) * tab_w));
-            int to = (int)roundf(x / tab_w);
+            int to = below_bar(r) ? i : (int)roundf(x / tab_w);
             if (to != i) move_tab(i, to, tab_w);
             t = &A.tabs[to];
             t->slide = x - to * tab_w;
+            i = to;
         }
-        if (!inp_down(MOUSE_BUTTON_LEFT)) t->held = t->dragged = false;   // it eases into its place
+        if (!inp_down(MOUSE_BUTTON_LEFT)) {   // it eases into its place
+            t->held = t->dragged = false;
+            if (dragged && below_bar(r)) app_open_beside(i, mx < r.x + r.width / 2);
+        }
         return dragged;
     }
     return false;
@@ -1133,12 +1554,12 @@ static bool drag_tabs(Rectangle r, float tab_w) {
 static bool draw_tab(int i, Rectangle t, bool still) {
     Tab *tab = &A.tabs[i];
     bool active = i == A.active, hover = !still && ui_hover(t), close = false;
-    if (active || hover || tab->dragged) {
-        Color c = tab->dragged ? T.surface : active ? T.panel : T.sidebar;
+    if (active || hover || tab->dragged || tab->beside) {
+        Color c = tab->dragged ? T.surface : active || tab->beside ? T.panel : T.sidebar;
         ui_rounded(t, 0.3f, c);
         DrawRectangleRec((Rectangle){ t.x, t.y + t.height / 2, t.width, t.height / 2 }, c);
     }
-    if (active) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, T.accent);
+    if (active || tab->beside) DrawRectangleRec((Rectangle){ t.x + 8, t.y, t.width - 16, 2 }, active ? T.accent : T.muted);
     if (hover) {
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
         if (!tab->held) ui_tooltip(app_tab_path(tab));
@@ -1152,8 +1573,11 @@ static bool draw_tab(int i, Rectangle t, bool still) {
     if (tab->kind == TAB_LOADING && !tab->pending->failed)
         ui_spinner((Vector2){ t.x + 17.5f, t.y + t.height / 2 }, 6, T.teal);
     else ui_icon(icon, (Rectangle){ t.x + 10, t.y + (t.height - 15) / 2, 15, 15 }, active ? ic : T.muted);
-    ui_text_in(active ? F.bold : F.ui, app_tab_title(tab), (Rectangle){ t.x + 32, t.y, t.width - 32 - 30, t.height }, 0,
-               active ? T.text : T.muted);
+    // side by side: a button on every other tab, and on the two shown to end it
+    bool shown_two = beside_index() >= 0, pair = shown_two && (active || tab->beside);
+    bool split_btn = t.width > 130 && (pair || (hover && !active));
+    ui_text_in(active ? F.bold : F.ui, app_tab_title(tab), (Rectangle){ t.x + 32, t.y, t.width - 32 - (split_btn ? 56 : 30), t.height }, 0,
+               active || tab->beside ? T.text : T.muted);
     char name[600];
     snprintf(name, sizeof(name), "tab:%s", app_tab_title(tab));
     if (still) {
@@ -1161,12 +1585,17 @@ static bool draw_tab(int i, Rectangle t, bool still) {
         return false;
     }
     Rectangle x = { t.x + t.width - 26, t.y + (t.height - 22) / 2, 22, 22 };
-    if (hover && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(x)) {
+    Rectangle sb = { x.x - 24, x.y, 22, 22 };
+    if (hover && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(x) && !(split_btn && ui_hover(sb))) {
         tab->held = true;
         tab->grab = inp_mouse().x - t.x;
     }
     if (ui_clicked(t, name)) set_active(i);
-    if ((hover || active) && ui_icon_button(x, ICON_X, "Close tab", true)) close = true;
+    if (split_btn && ui_icon_button(sb, ICON_SPLIT, pair ? "Show one tab only" : "Show beside the open tab", true)) {
+        if (pair) app_close_beside();
+        else app_open_beside(i, false);
+    }
+    if ((hover || active || tab->beside) && ui_icon_button(x, ICON_X, "Close tab", true)) close = true;
     return close;
 }
 
@@ -1191,7 +1620,7 @@ static void draw_tabs(Rectangle r) {
 // Left part shared by every toolbar: sidebar toggle (when hidden) and back
 static float toolbar_left(Rectangle r) {
     float x = r.x + 10, cy = r.y + (r.height - 30) / 2;
-    if (!A.sidebar_open) {
+    if (!A.sidebar_open && r.x <= A.main_rect.x + 1) {
         if (ui_icon_button((Rectangle){ x, cy, 30, 30 }, ICON_SIDEBAR, "Show sidebar (Cmd+\\)", true)) app_set_sidebar(true);
         x += 34;
     }
@@ -1273,14 +1702,21 @@ static float draw_find_bar(Rectangle r, PdfDoc *d, float x, float right) {
     return x + 32;
 }
 
+static bool pane_active = true;   // the side being drawn has the keyboard, the find bar and the menus
+
 static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
+    bool find = A.find_open && pane_active, tight = find && r.width < 640;   // the find bar takes the zoom buttons' place
     DrawRectangleRec(r, T.panel);
     DrawRectangleRec((Rectangle){ r.x, r.y + r.height - 1, r.width, 1 }, T.border);
     float cy = r.y + (r.height - 30) / 2;
     char buf[128];
+    if (find && r.width < 520) {   // no room for anything else
+        draw_find_bar(r, d, r.x + 12, r.x + r.width - 4);
+        return;
+    }
 
     float x = toolbar_left(r);
-    snprintf(buf, sizeof(buf), "Page %d of %d", pdf_current_page(d) + 1, pdf_page_count(d));
+    snprintf(buf, sizeof(buf), r.width < 460 || tight ? "%d / %d" : "Page %d of %d", pdf_current_page(d) + 1, pdf_page_count(d));
     float pw = ui_measure(F.ui, buf).x;
     ui_text_in(F.ui, buf, (Rectangle){ x, r.y, pw + 2, r.height }, 0, T.muted);
     float left = x + pw;
@@ -1288,18 +1724,20 @@ static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
     float rx = r.x + r.width - 10;
     rx -= 30;
     if (reveal_button((Rectangle){ rx, cy, 30, 30 })) plat_reveal(pdf_path(d));
-    rx -= 12;
-    DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
-    rx -= 38;
-    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Fit width (0)", true)) pdf_fit_width(d);
-    if (pdf_is_fit_width(d)) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
-    rx -= 34;
-    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_IN, "Zoom in (+)", true)) pdf_zoom_by(d, 1.15f);
-    rx -= 54;
-    snprintf(buf, sizeof(buf), "%d%%", (int)roundf(pdf_zoom(d) * 100));
-    ui_text_in(F.ui, buf, (Rectangle){ rx, r.y, 54, r.height }, 1, T.text);
-    rx -= 32;
-    if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_OUT, "Zoom out (-)", true)) pdf_zoom_by(d, 1 / 1.15f);
+    if (!tight) {
+        rx -= 12;
+        DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
+        rx -= 38;
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_FIT, "Fit width (0)", true)) pdf_fit_width(d);
+        if (pdf_is_fit_width(d)) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
+        rx -= 34;
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_IN, "Zoom in (+)", true)) pdf_zoom_by(d, 1.15f);
+        rx -= 54;
+        snprintf(buf, sizeof(buf), "%d%%", (int)roundf(pdf_zoom(d) * 100));
+        ui_text_in(F.ui, buf, (Rectangle){ rx, r.y, 54, r.height }, 1, T.text);
+        rx -= 32;
+        if (ui_icon_button((Rectangle){ rx, cy, 30, 30 }, ICON_ZOOM_OUT, "Zoom out (-)", true)) pdf_zoom_by(d, 1 / 1.15f);
+    }
     rx -= 12;
     DrawRectangleRec((Rectangle){ rx, r.y + 12, 1, r.height - 24 }, T.border);
     rx -= 38;
@@ -1307,8 +1745,8 @@ static void draw_pdf_toolbar(Rectangle r, PdfDoc *d) {
         A.find_open = !A.find_open;
         A.find_focus = A.find_open;
     }
-    if (A.find_open) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
-    if (A.find_open) left = draw_find_bar(r, d, left + 16, rx - 12);
+    if (find) DrawRectangleRec((Rectangle){ rx + 9, cy + 28, 12, 2 }, T.accent);
+    if (find) left = draw_find_bar(r, d, left + 16, rx - 12);
     toolbar_title(r, pdf_title(d), left, rx);
 }
 
@@ -1366,7 +1804,7 @@ static void draw_empty_state(Rectangle r) {
 }
 
 static void draw_pdf(Rectangle view, PdfDoc *d) {
-    PdfViewResult res = pdf_view(d, view, A.dpi, !plat_dialog_busy());
+    PdfViewResult res = pdf_view(d, view, A.dpi, !plat_dialog_busy(), pane_active);
     char path[PATH_LEN];
     snprintf(path, sizeof(path), "%s", pdf_path(d));   // following a link may change tabs
     if (res.jumped) push_history_at(path, res.prev_scroll);
@@ -1433,7 +1871,7 @@ static void draw_loading(Rectangle tb, Rectangle view, Pending *p) {
 // Tabs of recordings being opened: one appears as soon as the opening starts, and goes away when
 // another recording is opened instead. `msg` is the error just reported (shown by a tab that
 // could not open; then it is no longer shown as a toast).
-static void sync_loading_tabs(char *msg) {
+static void end_loading_tabs(char *msg, bool in_sight) {
     for (int i = A.ntabs - 1; i >= 0; i--) {
         Tab *t = &A.tabs[i];
         if (t->kind != TAB_LOADING || t->pending->failed || !strcmp(t->pending->key, CO.opening)) continue;
@@ -1445,9 +1883,25 @@ static void sync_loading_tabs(char *msg) {
         }
         t->pending->failed = true;
         snprintf(t->pending->error, sizeof(t->pending->error), "%s", msg[0] ? msg : "The recording could not be opened");
-        if (i == A.active && A.view == VIEW_LIBRARY) msg[0] = '\0';
+        if (i == A.active && A.view == VIEW_LIBRARY && in_sight) msg[0] = '\0';
     }
+}
+
+static void sync_loading_tabs(char *msg) {
+    int was = A.space;
+    for (int k = 0; k < A.nspaces; k++) {
+        app_swap_space(k);
+        end_loading_tabs(msg, k == was);
+    }
+    app_swap_space(was);
     if (!CO.opening[0]) return;
+    for (int k = 0; k < A.nspaces; k++) {   // its tab waits in a group that was left
+        if (k == was) continue;
+        for (int i = 0; i < A.spaces[k].ntabs; i++) {
+            const Tab *t = &A.spaces[k].tabs[i];
+            if (t->kind == TAB_LOADING && !t->pending->failed && !strcmp(t->pending->key, CO.opening)) return;
+        }
+    }
     for (int i = 0; i < A.ntabs; i++) {
         Tab *t = &A.tabs[i];
         if (t->kind != TAB_LOADING || strcmp(t->pending->key, CO.opening) != 0) continue;
@@ -1639,10 +2093,11 @@ static void draw_video(Rectangle view, Tab *tab) {
 
     Rectangle bar = { view.x, view.y + view.height - CONTROLS_H, view.width, CONTROLS_H };
     float cy = bar.y + bar.height - 36;
-    Rectangle speed_btn = { bar.x + bar.width - 190, cy, 58, 30 };
+    bool narrow = bar.width < 540, tiny = bar.width < 420;   // beside another tab: without the volume, then the skip buttons
+    Rectangle speed_btn = { bar.x + bar.width - (narrow ? 72 : 190), cy, 58, 30 };
     Rectangle menu = { speed_btn.x + speed_btn.width / 2 - 40, speed_btn.y - 10 - NSPEEDS * 28 - 8, 80, NSPEEDS * 28 + 8 };
-    Rectangle voice_btn = { speed_btn.x - 116, cy, 34, 30 };
-    Rectangle voice_menu = { voice_btn.x + voice_btn.width / 2 - 160, bar.y + 6 - 178, 320, 178 };
+    Rectangle voice_btn = { speed_btn.x - (tiny ? 40 : 116), cy, 34, 30 };
+    Rectangle voice_menu = { fmaxf(bar.x + 8, fminf(bar.x + bar.width - 328, voice_btn.x + voice_btn.width / 2 - 160)), bar.y + 6 - 178, 320, 178 };
     // a click outside an open menu only closes it
     bool dismissed = false;
     if (A.voice_menu && inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(voice_menu) && !ui_hover(voice_btn)) {
@@ -1687,7 +2142,7 @@ static void draw_video(Rectangle view, Tab *tab) {
     if (tab->zoom_pick) zoom_pick(tab, video_picture_rect(v, main_area), view);
     else ZP.dragging = false;
     // a press on a button over the picture is the button's, not a play/pause (or a double-click skip)
-    picture_gestures(pic, v, dismissed || A.speed_menu || A.voice_menu || tab->zoom_pick || ui_hover(enhance_btn) || ui_hover(sign_in_btn) || on_divider);
+    if (pane_active) picture_gestures(pic, v, dismissed || A.speed_menu || A.voice_menu || tab->zoom_pick || ui_hover(enhance_btn) || ui_hover(sign_in_btn) || on_divider);
     draw_gesture_feedback(pic, v);
     if (!show) return;
 
@@ -1730,12 +2185,12 @@ static void draw_video(Rectangle view, Tab *tab) {
         }
     } else A.voice_menu = false;
 
-    if (skip_button((Rectangle){ speed_btn.x - 74, cy, 34, 30 }, -1)) skip(v, -SKIP_SECONDS);
-    if (skip_button((Rectangle){ speed_btn.x - 38, cy, 34, 30 }, 1)) skip(v, SKIP_SECONDS);
+    if (!tiny && skip_button((Rectangle){ speed_btn.x - 74, cy, 34, 30 }, -1)) skip(v, -SKIP_SECONDS);
+    if (!tiny && skip_button((Rectangle){ speed_btn.x - 38, cy, 34, 30 }, 1)) skip(v, SKIP_SECONDS);
 
     char vol[32];
     snprintf(vol, sizeof(vol), "Volume %d%%", (int)roundf(video_volume(v) * 100));
-    ui_text_in(F.small, vol, (Rectangle){ bar.x + bar.width - 120, cy, 106, 30 }, 2, (Color){ 255, 255, 255, 160 });
+    if (!narrow) ui_text_in(F.small, vol, (Rectangle){ bar.x + bar.width - 120, cy, 106, 30 }, 2, (Color){ 255, 255, 255, 160 });
 
     // seek bar
     Rectangle track = { bar.x + 16, bar.y + 14, bar.width - 32, 4 };
@@ -1824,6 +2279,66 @@ static void draw_video(Rectangle view, Tab *tab) {
     }
 }
 
+// One tab with its toolbar
+static void draw_tab_content(Rectangle r, Tab *t) {
+    Rectangle tb = { r.x, r.y, r.width, TOOLBAR_H };
+    Rectangle view = { r.x, r.y + TOOLBAR_H, r.width, r.height - TOOLBAR_H };
+    if (t->kind == TAB_PDF) {
+        PdfDoc *d = t->pdf;
+        if (!A.find_open || !pane_active) pdf_find(d, "");   // closed: no highlights
+        draw_pdf_toolbar(tb, d);
+        for (int i = 0; i < A.ntabs; i++)   // Back, in the toolbar, may have changed what is shown
+            if (A.tabs[i].kind == TAB_PDF && A.tabs[i].pdf == d && (i == A.active || A.tabs[i].beside)) {
+                draw_pdf(view, d);
+                break;
+            }
+    } else if (t->kind == TAB_LOADING) {
+        draw_loading(tb, view, t->pending);
+    } else if (t->kind == TAB_COURSE) {   // the course's page brings its own header
+        int i = course_index(t->course->id);
+        if (i >= 0 && CO.open != i) courses_open(i, !t->course->quiet);   // its recordings and files, as saved
+        t->course->quiet = false;
+        draw_course_tab(r, t->course);
+    } else {
+        // the open menus and the seek bar being dragged are the active side's
+        bool scrubbing = A.scrubbing, speed = A.speed_menu, voice = A.voice_menu;
+        if (!pane_active) A.scrubbing = A.speed_menu = A.voice_menu = false;
+        draw_video_toolbar(tb, t);
+        draw_video(view, t);
+        if (!pane_active) A.scrubbing = scrubbing, A.speed_menu = speed, A.voice_menu = voice;
+    }
+}
+
+#define PANE_GAP 8.0f
+#define PANE_LEAST(w) fminf(340, ((w) - PANE_GAP) / 2)   // no side gets too narrow for its controls
+
+// The bar between the two sides: dragged, it shares the width out; a double click makes them equal
+static void pane_divider(Rectangle r, Rectangle bar) {
+    static bool dragging;
+    static double last_press;
+    Rectangle hit = { bar.x - 3, bar.y, bar.width + 6, bar.height };
+    char value[16];
+    snprintf(value, sizeof(value), "%.3f", A.pane_split);
+    ui_register("item", "Resize the two sides", value, hit, true);
+    bool hover = ui_hover(hit);
+    if (hover && inp_pressed(MOUSE_BUTTON_LEFT)) {
+        dragging = GetTime() - last_press >= plat_double_click_interval();
+        if (!dragging) A.pane_split = PANE_SPLIT;
+        last_press = GetTime();
+    }
+    if (dragging) {
+        float least = (PANE_LEAST(r.width) + bar.width / 2) / r.width;
+        A.pane_split = fmaxf(least, fminf(1 - least, (inp_mouse().x - r.x) / r.width));
+    }
+    if (dragging && !inp_down(MOUSE_BUTTON_LEFT)) {
+        dragging = false;
+        app_save_settings();
+    }
+    if (hover || dragging) ui_set_cursor(MOUSE_CURSOR_RESIZE_EW);
+    DrawRectangleRec(bar, T.sidebar);
+    DrawRectangleRec((Rectangle){ bar.x + bar.width / 2 - 1, bar.y + bar.height / 2 - 16, 2, 32 }, hover || dragging ? T.accent : T.border);
+}
+
 static void draw_library_view(Rectangle r) {
     if (!app_active_tab()) {
         draw_empty_state(r);
@@ -1835,28 +2350,40 @@ static void draw_library_view(Rectangle r) {
         draw_tabs((Rectangle){ r.x, y, r.width, TABBAR_H });
         y += TABBAR_H;
     }
-    Tab *t = app_active_tab();   // a tab may have been closed
-    if (!t) {
-        draw_empty_state((Rectangle){ r.x, y, r.width, r.y + r.height - y });
+    settle_panes();
+    Rectangle all = { r.x, y, r.width, r.y + r.height - y };
+    if (!app_active_tab()) {   // the last tab may have been closed
+        draw_empty_state(all);
         return;
     }
-    Rectangle tb = { r.x, y, r.width, TOOLBAR_H };
-    Rectangle view = { r.x, y + TOOLBAR_H, r.width, r.y + r.height - y - TOOLBAR_H };
-    if (t->kind == TAB_PDF) {
-        if (!A.find_open) pdf_find(t->pdf, "");   // closed: no highlights
-        draw_pdf_toolbar(tb, t->pdf);
-        t = app_active_tab();
-        if (t && t->kind == TAB_PDF) draw_pdf(view, t->pdf);
-    } else if (t->kind == TAB_LOADING) {
-        draw_loading(tb, view, t->pending);
-    } else if (t->kind == TAB_COURSE) {   // the course's page brings its own header
-        int i = course_index(t->course->id);
-        if (i >= 0 && CO.open != i) courses_open(i, !t->course->quiet);   // its recordings and files, as saved
-        t->course->quiet = false;
-        draw_course_tab((Rectangle){ r.x, y, r.width, r.y + r.height - y }, t->course);
+    if (app_beside_tab()) {
+        const float gap = PANE_GAP, least = PANE_LEAST(all.width);
+        float lw = floorf(fmaxf(least, fminf(all.width - gap - least, all.width * A.pane_split - gap / 2)));
+        Rectangle side[2] = { { all.x, y, lw, all.height }, { all.x + lw + gap, y, all.width - lw - gap, all.height } };
+        // a press on the other side first takes the keyboard there (not one on a menu that reaches over it)
+        if (inp_pressed(MOUSE_BUTTON_LEFT) && ui_hover(side[!A.beside_left]) && !A.speed_menu && !A.voice_menu && !A.popup_title[0])
+            focus_other_pane();
+        Rectangle there = side[!A.beside_left], here = side[A.beside_left];
+        pane_active = false;
+        draw_tab_content(there, app_beside_tab());
+        pane_active = true;
+        pane_divider(all, (Rectangle){ all.x + lw, y, gap, all.height });
+        if (app_active_tab()) draw_tab_content(here, app_active_tab());
+        DrawRectangleRec((Rectangle){ here.x, here.y, here.width, 1 }, T.accent);
     } else {
-        draw_video_toolbar(tb, t);
-        draw_video(view, t);
+        draw_tab_content(all, app_active_tab());
+    }
+
+    // a tab dragged over the view: where it would go
+    for (int i = 0; i < A.ntabs; i++) {
+        if (!A.tabs[i].dragged || A.ntabs < 2 || !below_bar((Rectangle){ r.x, r.y, r.width, TABBAR_H })) continue;
+        bool left = inp_mouse().x < r.x + r.width / 2;
+        Rectangle half = { all.x + (left ? 0 : all.width / 2) + 8, all.y + 8, all.width / 2 - 16, all.height - 16 };
+        ui_rounded(half, 0.03f, (Color){ T.accent.r, T.accent.g, T.accent.b, 50 });
+        ui_rounded_lines(half, 0.03f, 2, T.accent);
+        Rectangle label = { half.x + half.width / 2 - 90, half.y + half.height / 2 - 18, 180, 36 };
+        ui_rounded(label, 0.5f, T.panel);
+        ui_text_in(F.bold, left ? "Show on the left" : "Show on the right", label, 1, T.text);
     }
 }
 
@@ -1882,7 +2409,7 @@ static void draw_video_list(Rectangle box) {
     if (content <= box.height) A.videos_scroll = 0;
 
     int remove = -1;
-    BeginScissorMode((int)box.x, (int)box.y + 1, (int)box.width, (int)box.height - 2);
+    ui_clip((Rectangle){ box.x, box.y + 1, box.width, box.height - 2 });
     for (int i = 0; i < A.nvideos; i++) {
         Rectangle it = { box.x + 4, box.y + 4 + i * ih - A.videos_scroll, box.width - 8, ih };
         if (it.y + it.height < box.y || it.y > box.y + box.height) continue;
@@ -1891,16 +2418,22 @@ static void draw_video_list(Rectangle box) {
             ui_rounded(it, 0.3f, T.surface_hi);
             ui_tooltip(A.videos[i]);
         }
-        ui_icon(ICON_PLAY, (Rectangle){ it.x + 8, it.y + 8, 12, 12 }, T.teal);
-        ui_text_in(F.ui, base_name(A.videos[i]), (Rectangle){ it.x + 28, it.y, it.width - 60, it.height }, 0, T.text);
+        bool notes = app_is_notes(A.videos[i]);
+        char name[PATH_LEN];
+        snprintf(name, sizeof(name), "%s", base_name(A.videos[i]));
+        if (notes) name[strlen(name) - 4] = '\0';
+        float right = it.width - 60;
+        if (notes && !hover) {
+            ui_text_in(F.small, "notes ready", (Rectangle){ it.x + it.width - 90, it.y, 82, it.height }, 2, T.success);
+            right -= 40;
+        }
+        ui_icon(notes ? ICON_DOC : ICON_PLAY, (Rectangle){ it.x + 8, it.y + 8, 12, 12 }, T.teal);
+        ui_text_in(F.ui, name, (Rectangle){ it.x + 28, it.y, right, it.height }, 0, T.text);
         if (hover && ui_icon_button((Rectangle){ it.x + it.width - 26, it.y + 3, 22, 22 }, ICON_X, "Remove", !A.run.running))
             remove = i;
     }
-    EndScissorMode();
-    if (remove >= 0) {
-        memmove(&A.videos[remove], &A.videos[remove + 1], (size_t)(A.nvideos - remove - 1) * PATH_LEN);
-        A.nvideos--;
-    }
+    ui_unclip();
+    if (remove >= 0) drop_video(remove);
 }
 
 static void draw_form(Rectangle c) {
@@ -1912,16 +2445,62 @@ static void draw_form(Rectangle c) {
     y += 42;
 
     char lbl[64];
-    snprintf(lbl, sizeof(lbl), "Lecture videos (%d)", A.nvideos);
+    int coming = courses_transcribe_pending();
+    if (coming) snprintf(lbl, sizeof(lbl), "Lectures (%d, %d on the way)", A.nvideos, coming);
+    else snprintf(lbl, sizeof(lbl), "Lectures (%d)", A.nvideos);
+    if (coming) {
+        float sw = ui_measure(F.small, "Stop them").x;
+        Rectangle b = { x + w - sw, y - 3, sw, 20 };
+        ui_text(F.small, "Stop them", b.x, y, ui_hover(b) ? T.text : T.accent_hi);
+        if (ui_hover(b)) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        if (ui_clicked(b, "Stop them")) {
+            courses_stop_all(A.course);
+            A.start_waiting = false;
+        }
+    }
     y = field_label(lbl, x, y);
-    float list_h = fmaxf(54, fminf(110, c.height - 540));   // the rest of the form takes 540: a short window keeps its Start button
+    bool preview = !A.opt_document || c.height > 540 + 56 + 54;   // it gives its place to the document's name
+    float list_h = fmaxf(54, fminf(110, c.height - 540 - (A.opt_document ? 56 : 0) + (preview ? 0 : 62)));   // the rest of the form takes 540: a short window keeps its Start button
     draw_video_list((Rectangle){ x, y, w, list_h });
     y += list_h + 6;
-    if (ui_button((Rectangle){ x, y, 140, 30 }, "Add videos...", BTN_SECONDARY, ICON_PLUS) && !plat_dialog_busy())
+    if (ui_button((Rectangle){ x, y, 126, 30 }, "Add videos...", BTN_SECONDARY, ICON_PLUS) && !plat_dialog_busy())
         plat_dialog_open(DLG_VIDEOS, "Select lecture videos", TAG_VIDEOS);
-    if (A.nvideos && !busy && ui_button((Rectangle){ x + 148, y, 80, 30 }, "Clear", BTN_GHOST, ICON_NONE)) A.nvideos = 0;
-    y += 42;
+    if (A.nvideos && !busy && ui_button((Rectangle){ x + 130, y, 56, 30 }, "Clear", BTN_GHOST, ICON_NONE)) A.nvideos = 0;
+    float dw = ui_measure(F.ui, "One document").x + 34;
+    Rectangle od = { x + w - dw, y + 2, dw, 26 };
+    ui_checkbox(od, "One document", &A.opt_document);
+    if (ui_hover(od)) ui_tooltip("Besides the notes of each lecture: a single PDF of them all, with chapters by topic");
+    y += A.opt_document ? 36 : 42;
+    if (A.opt_document) {
+        char outline[PATH_LEN + 256];
+        bool there = app_doc_outline(outline, sizeof(outline));
+        ui_textfield((Rectangle){ x, y, there ? w - 40 : w, 32 }, A.doc_name, sizeof(A.doc_name), "Name of the document");
+        if (there && ui_icon_button((Rectangle){ x + w - 32, y + 1, 30, 30 }, ICON_LIST, "Edit the chapters (a text file)", true)) plat_open(outline);
+        ui_text_in(F.small, !there ? "A new PDF, with chapters by topic" : A.nvideos || coming ? "It exists: these lectures are added to it"
+                   : "It exists: Start builds it again from its chapters", (Rectangle){ x, y + 34, w, 18 }, 0, T.muted);
+        y += 62;
+    }
 
+    if (CO.open >= 0 && !strcmp(A.course, CO.courses[CO.open].name) && CO.nmaterials) {   // which of its PDFs
+        char dir[PATH_LEN], use[64];
+        courses_slides_dir(A.course, dir, sizeof(dir));
+        int used = 0, pdfs = 0;
+        for (int i = 0; i < CO.nmaterials; i++) {
+            pdfs += ends_with_ci(CO.materials[i].file, ".pdf");
+            used += courses_is_slides(&CO.materials[i]);
+        }
+        if (pdfs && !strcmp(dir, A.slides)) {
+            snprintf(use, sizeof(use), "%d of %d PDFs - choose", used, pdfs);
+            float uw = ui_measure(F.small, use).x;
+            Rectangle b = { x + w - 40 - uw, y - 3, uw, 20 };
+            ui_text(F.small, use, b.x, y, ui_hover(b) ? T.text : T.accent_hi);
+            if (ui_hover(b)) {
+                ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+                ui_tooltip("Choose which PDFs of the course are slides");
+            }
+            if (ui_clicked(b, "Choose the slides")) courses_show_materials();
+        }
+    }
     y = field_label("Slides folder (optional)", x, y);
     A.slides_rect = (Rectangle){ x, y, w - 40, 32 };
     ui_textfield(A.slides_rect, A.slides, sizeof(A.slides), "Folder with the course slide PDFs");
@@ -1938,11 +2517,18 @@ static void draw_form(Rectangle c) {
 
     y = field_label("Options", x, y);
     float half = w / 2;
-    ui_checkbox((Rectangle){ x, y, half - 8, 26 }, "Force rebuild", &A.opt_force);
-    ui_checkbox((Rectangle){ x + half, y, half, 26 }, "Rebuild LaTeX only", &A.opt_force_latex);
+    Rectangle fr = { x, y, half - 8, 26 };
+    ui_checkbox(fr, "Force rebuild", &A.opt_force);
+    if (ui_hover(fr)) ui_tooltip("Does every step again, transcription included, even where the results are up to date");
+    Rectangle fl = { x + half, y, half, 26 };
+    ui_checkbox(fl, "Rebuild LaTeX only", &A.opt_force_latex);
+    if (ui_hover(fl)) ui_tooltip("Writes the notes again from the transcript there is, without the recording");
     y += 28;
-    ui_checkbox((Rectangle){ x, y, half - 8, 26 }, "Skip LaTeX", &A.opt_skip_latex);
-    ui_checkbox((Rectangle){ x + half, y, half, 26 }, "Sequential", &A.opt_sequential);
+    Rectangle sk = { x, y, half - 8, 26 }, sq = { x + half, y, half, 26 };
+    ui_checkbox(sk, "Skip LaTeX", &A.opt_skip_latex);
+    if (ui_hover(sk)) ui_tooltip("Only the transcript and its slides: no notes, no PDF, and the AI does not write anything");
+    ui_checkbox(sq, "Sequential", &A.opt_sequential);
+    if (ui_hover(sq)) ui_tooltip("One lecture at a time, from start to end. Slower, but lighter on the computer");
     y += 28;
     Rectangle dn = { x, y, w, 26 };
     ui_checkbox(dn, "Reduce background noise", &A.opt_denoise);
@@ -1954,11 +2540,11 @@ static void draw_form(Rectangle c) {
     y += 42;
 
     // Command preview, wrapped by width
-    char cmd[8192];
+    static char cmd[65536];   // 64 lectures with long paths
     app_command_preview(cmd, sizeof(cmd));
     Rectangle pv = { x, y, w, 50 };
-    ui_rounded(pv, 0.15f, T.page_bg);
-    {
+    if (preview) {
+        ui_rounded(pv, 0.15f, T.page_bg);
         float lh = F.mono.size + 3, ty = pv.y + 7;
         const char *p = cmd;
         for (int line = 0; line < 2 && *p; line++) {
@@ -1976,18 +2562,25 @@ static void draw_form(Rectangle c) {
             ty += lh;
         }
     }
-    if (ui_hover(pv)) {
+    if (preview && ui_hover(pv)) {
         ui_tooltip("Click to copy the command");
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
     }
-    if (ui_clicked(pv, "Copy command")) {
+    if (preview && ui_clicked(pv, "Copy command")) {
         SetClipboardText(cmd);
         toast(false, "Command copied to the clipboard", NULL);
     }
-    y += 62;
+    if (preview) y += 62;
 
-    if (!busy) {
-        if (ui_button((Rectangle){ x, y, w, 38 }, "Start transcription", BTN_PRIMARY, ICON_PLAY)) app_start_job();
+    if (!busy && A.start_waiting) {
+        snprintf(lbl, sizeof(lbl), coming == 1 ? "Starts when %d recording is here" : "Starts when %d recordings are here", coming);
+        Rectangle b = { x, y, w, 38 };
+        if (ui_button(b, lbl, BTN_SECONDARY, ICON_X)) A.start_waiting = false;
+        if (ui_hover(b)) ui_tooltip("Click not to start by itself");
+    } else if (!busy) {
+        bool only_doc = A.opt_document && !coming;
+        for (int i = 0; i < A.nvideos; i++) only_doc &= app_is_notes(A.videos[i]);
+        if (ui_button((Rectangle){ x, y, w, 38 }, only_doc ? "Make the document" : "Start transcription", BTN_PRIMARY, ICON_PLAY)) request_start();
     } else if (ui_button((Rectangle){ x, y, w, 38 }, A.run.cancelled ? "Cancelling..." : "Cancel", BTN_DANGER, ICON_STOP)) {
         runner_cancel(&A.run);
     }
@@ -1996,6 +2589,7 @@ static void draw_form(Rectangle c) {
 }
 
 static const char *STAGE_NAMES[RUN_STAGES] = { "Audio", "Whisper", "Prompt", "LaTeX", "PDF" };
+static const char *DOC_STAGES[RUN_STAGES] = { "Reading the notes", "Chapters", "Chapters", "Document", "PDF" };
 
 static void draw_card(Rectangle r, RunVideo *v) {
     ui_panel(r, T.panel, true);
@@ -2011,8 +2605,21 @@ static void draw_card(Rectangle r, RunVideo *v) {
     if (v->status == RV_DONE && FileExists(pdf)) {
         right -= 70;
         if (ui_button((Rectangle){ right, r.y + (r.height - 28) / 2, 70, 28 }, "Open", BTN_SECONDARY, ICON_NONE))
-            app_open(pdf, -1, -1, true);
+            app_open_for(A.run_course, pdf, -1, -1);
         right -= 12;
+        char outline[PATH_LEN + 1200];
+        snprintf(outline, sizeof(outline), "%s/generated/books/%s/outline.txt", A.run.out_dir, v->base);
+        if (v->document && FileExists(outline)) {
+            Rectangle b = { right - 84, r.y + (r.height - 28) / 2, 84, 28 };
+            if (ui_hover(b)) ui_tooltip("Edit its chapters (a text file); then Make the document builds it again");
+            if (ui_button(b, "Chapters", BTN_SECONDARY, ICON_NONE) && !A.run.running) {
+                plat_open(outline);
+                A.opt_document = true;
+                snprintf(A.doc_name, sizeof(A.doc_name), "%s", v->base);
+                snprintf(A.output, sizeof(A.output), "%s", A.run.out_dir);
+            }
+            right -= 96;
+        }
     }
 
     // stage segments
@@ -2028,7 +2635,7 @@ static void draw_card(Rectangle r, RunVideo *v) {
             c = ColorAlpha(T.accent, a);
         }
         ui_rounded(sr, 1.0f, c);
-        if (ui_hover((Rectangle){ sr.x, r.y, sr.width, r.height })) ui_tooltip(STAGE_NAMES[s]);
+        if (ui_hover((Rectangle){ sr.x, r.y, sr.width, r.height })) ui_tooltip(v->document ? DOC_STAGES[s] : STAGE_NAMES[s]);
     }
 
     float tx = r.x + 42, tw = bx - 16 - tx;
@@ -2059,7 +2666,7 @@ static void draw_log(Rectangle r) {
         ui_text_in(F.small, "electra output will appear here", in, 1, T.faint);
         return;
     }
-    BeginScissorMode((int)in.x, (int)in.y, (int)in.width, (int)in.height);
+    ui_clip(in);
     int first = (int)(A.log_scroll / lh);
     for (int i = first; i < n; i++) {
         float y = in.y + i * lh - A.log_scroll;
@@ -2071,7 +2678,7 @@ static void draw_log(Rectangle r) {
         else if (strstr(line, ">>>") || strstr(line, "Successfully")) c = T.text;
         ui_text(F.mono, line, in.x, y, c);
     }
-    EndScissorMode();
+    ui_unclip();
 }
 
 static void draw_progress(Rectangle c) {
@@ -2121,13 +2728,13 @@ static void draw_progress(Rectangle c) {
         Rectangle area = { c.x, y, c.width, avail };
         if (ui_hover(area)) A.cards_scroll -= inp_scroll().y;
         A.cards_scroll = fmaxf(0, fminf(A.cards_scroll, content - avail));
-        BeginScissorMode((int)area.x - 2, (int)area.y, (int)area.width + 4, (int)area.height);
+        ui_clip((Rectangle){ area.x - 2, area.y, area.width + 4, area.height });
         for (int i = 0; i < run->nvideos; i++) {
             Rectangle card = { c.x, y + i * (ch + gap) - A.cards_scroll, c.width, ch };
             if (card.y + card.height < area.y || card.y > area.y + area.height) continue;
             draw_card(card, &run->videos[i]);
         }
-        EndScissorMode();
+        ui_unclip();
         y += avail + 14;
     }
 
@@ -2182,6 +2789,164 @@ static float draw_setup(Rectangle r) {
     return r.height + 16;
 }
 
+// The tool that writes the notes: which model, at what effort, and how much of its limits is left.
+// Asked again when the view opens, after a job, when the tool changes and every few minutes.
+static Rectangle writer_btn[3];   // the two menu buttons as drawn this frame (1 model, 2 effort)
+
+static const char *effort_title(const char *e) {
+    static const char *names[][2] = { { "none", "None" }, { "low", "Low" }, { "medium", "Medium" }, { "high", "High" },
+                                      { "xhigh", "Extra high" }, { "max", "Max" } };
+    for (int i = 0; i < 6; i++) if (!strcmp(names[i][0], e)) return names[i][1];
+    return e;
+}
+
+static void menu_button(Rectangle r, int menu, const char *label, const char *value, bool enabled) {
+    bool hover = enabled && ui_hover(r);
+    ui_rounded(r, 0.25f, hover || A.writer_menu == menu ? T.surface_hi : T.surface);
+    ui_rounded_lines(r, 0.25f, 1, T.border);
+    float lw = ui_measure(F.small, label).x;
+    ui_text_in(F.small, label, (Rectangle){ r.x + 10, r.y, lw + 4, r.height }, 0, T.muted);
+    ui_text_in(F.ui, value, (Rectangle){ r.x + 18 + lw, r.y, r.width - lw - 42, r.height }, 0, enabled ? T.text : T.faint);
+    if (enabled) ui_icon(ICON_DOWN, (Rectangle){ r.x + r.width - 21, r.y + (r.height - 12) / 2, 12, 12 }, T.muted);
+    writer_btn[menu] = r;
+    if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+    char name[64];
+    snprintf(name, sizeof(name), "Writer: %s", label);
+    if (enabled && ui_clicked(r, name)) A.writer_menu = A.writer_menu == menu ? 0 : menu;
+}
+
+static void ask_llm(void) { llm_ask(setup_electra(A.electra), CFG.llm_cli); }
+
+static float draw_writer(Rectangle c) {
+    const LlmInfo *in = llm_info(CFG.llm_cli);
+    bool options = llm_has_options(CFG.llm_cli);
+    static bool was_running;
+    static double tried;   // an electra that cannot tell is not asked over and over
+    double at = llm_asked_at(CFG.llm_cli);
+    bool due = at < 0 || GetTime() - at > 300 || (was_running && !A.run.running);
+    static char tried_cli[32];
+    if (options && due && !llm_asking() && (strcmp(tried_cli, CFG.llm_cli) != 0 || GetTime() - tried > 20 || (was_running && !A.run.running))) {
+        snprintf(tried_cli, sizeof(tried_cli), "%s", CFG.llm_cli);
+        tried = GetTime();
+        ask_llm();
+    }
+    was_running = A.run.running;
+
+    ui_text(F.bold, "Notes writer", c.x, c.y + 4, T.text);
+    float rx = c.x + c.width;
+    if (options) {
+        rx -= 28;
+        if (llm_asking()) ui_spinner((Vector2){ rx + 14, c.y + 13 }, 6, T.accent);
+        else if (ui_icon_button((Rectangle){ rx, c.y - 1, 28, 28 }, ICON_REFRESH, "Read the usage again", true)) ask_llm();
+        rx -= 6;
+    }
+    Rectangle tool = { rx - 150, c.y, 150, 26 };
+    ui_text_in(F.ui, config_llm_title(&CFG), tool, 2, CFG.llm_cli[0] ? T.muted : T.warn);
+    if (ui_hover(tool)) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        ui_tooltip("Choose the tool in Settings");
+    }
+    if (ui_clicked(tool, "Writer: tool")) A.view = VIEW_SETTINGS;
+    if (!options) {
+        A.writer_menu = 0;
+        return 40;
+    }
+
+    const LlmModel *m = llm_model(in, CFG.llm_model);
+    char model[96], effort[48];
+    snprintf(model, sizeof(model), "%s", m ? m->title : CFG.llm_model[0] ? CFG.llm_model : "Default");
+    bool own = !CFG.llm_model[0] || !strcmp(CFG.llm_model, in->def_model);   // the tool's own effort is for its own model
+    if (CFG.llm_effort[0]) snprintf(effort, sizeof(effort), "%s", effort_title(CFG.llm_effort));
+    else if (m && !m->efforts[0]) snprintf(effort, sizeof(effort), "Not adjustable");
+    else snprintf(effort, sizeof(effort), "%s", own && in->def_effort[0] ? effort_title(in->def_effort) : "Default");
+    float y = c.y + 34, w = (c.width - 10) / 2;
+    menu_button((Rectangle){ c.x, y, w, 32 }, 1, "Model", model, in->nmodels > 0);
+    menu_button((Rectangle){ c.x + w + 10, y, w, 32 }, 2, "Effort", effort, m && m->efforts[0]);
+    y += 42;
+
+    int shown = 0;
+    for (int i = 0; i < in->nusage && shown < 4; i++) {
+        const LlmUsage *u = &in->usage[i];
+        if (u->group[0] && m && m->group[0] && strcmp(u->group, m->group) != 0) continue;   // other models' limits
+        char what[128], value[16];
+        snprintf(what, sizeof(what), u->reset[0] ? "%d%% left, resets %s" : "%d%% left", u->left, u->reset);
+        Color col = u->left < 10 ? T.danger : u->left < 25 ? T.warn : T.accent;
+        float tw = ui_measure(F.small, what).x;
+        ui_text_in(F.small, u->name, (Rectangle){ c.x, y, 74, 18 }, 0, T.muted);
+        Rectangle bar = { c.x + 80, y + 7, fmaxf(20, c.width - 80 - tw - 12), 4 };
+        ui_rounded(bar, 1, T.border);
+        if (u->left > 0) ui_rounded((Rectangle){ bar.x, bar.y, fmaxf(4, bar.width * u->left / 100), bar.height }, 1, col);
+        ui_text(F.small, what, c.x + c.width - tw, y + 3, u->left < 25 ? col : T.muted);
+        char name[64];
+        snprintf(name, sizeof(name), "usage:%s", u->name);
+        snprintf(value, sizeof(value), "%d", u->left);
+        ui_register("item", name, value, (Rectangle){ c.x, y, c.width, 18 }, true);
+        y += 21;
+        shown++;
+    }
+    if (!shown) {
+        ui_text_in(F.small, at < 0 || llm_asking() ? "Reading the usage..." : "The usage is not available", (Rectangle){ c.x, y, c.width, 18 }, 0, T.faint);
+        y += 21;
+    }
+    return y - c.y + 14;
+}
+
+// The open menu of the notes writer, over the rest of the view
+static void draw_writer_menu(void) {
+    if (!A.writer_menu) return;
+    const LlmInfo *in = llm_info(CFG.llm_cli);
+    const LlmModel *m = llm_model(in, CFG.llm_model);
+    struct { char id[64], title[96]; } items[LLM_MAX_MODELS + 1] = { 0 };
+    int n = 0;
+    bool models = A.writer_menu == 1;
+    // the tool's own choice, by name when it is known
+    const LlmModel *dm = llm_model(in, "");
+    bool own = !CFG.llm_model[0] || !strcmp(CFG.llm_model, in->def_model);
+    const char *is = models ? (dm ? dm->title : "") : own && in->def_effort[0] ? effort_title(in->def_effort) : "";
+    snprintf(items[n++].title, sizeof(items[0].title), is[0] ? "Default (%s)" : "Default", is);
+    if (models) {
+        for (int i = 0; i < in->nmodels; i++, n++) {
+            snprintf(items[n].id, sizeof(items[n].id), "%s", in->models[i].id);
+            snprintf(items[n].title, sizeof(items[n].title), "%s", in->models[i].title);
+        }
+    } else if (m) {
+        for (const char *p = m->efforts; *p && n < 8; n++) {
+            int len = (int)strcspn(p, ",");
+            snprintf(items[n].id, sizeof(items[n].id), "%.*s", len, p);
+            snprintf(items[n].title, sizeof(items[n].title), "%s", effort_title(items[n].id));
+            p += len + (p[len] == ',');
+        }
+    }
+    Rectangle b = writer_btn[A.writer_menu], menu = { b.x, b.y + b.height + 4, b.width, n * 28 + 8 };
+    if ((inp_pressed(MOUSE_BUTTON_LEFT) && !ui_hover(menu) && !ui_hover(b)) || inp_key_pressed(KEY_ESCAPE)) {
+        A.writer_menu = 0;
+        return;
+    }
+    char *chosen = models ? CFG.llm_model : CFG.llm_effort;
+    ui_panel(menu, T.surface_hi, true);
+    for (int i = 0; i < n; i++) {
+        Rectangle it = { menu.x + 4, menu.y + 4 + i * 28, menu.width - 8, 28 };
+        bool current = !strcmp(chosen, items[i].id);
+        if (current) ui_rounded(it, 0.3f, T.accent_soft);
+        else if (ui_hover(it)) ui_rounded(it, 0.3f, T.surface);
+        if (current) ui_icon(ICON_CHECK, (Rectangle){ it.x + 6, it.y + 7, 14, 14 }, T.accent);
+        ui_text_in(current ? F.bold : F.ui, items[i].title, (Rectangle){ it.x + 26, it.y, it.width - 30, it.height }, 0, current ? T.text : T.muted);
+        if (ui_hover(it)) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        char name[128];
+        snprintf(name, sizeof(name), "%s: %s", models ? "Model" : "Effort", i ? items[i].title : "Default");
+        if (!ui_clicked(it, name)) continue;
+        if (models) {
+            snprintf(CFG.llm_model, sizeof(CFG.llm_model), "%s", items[i].id);
+            const LlmModel *now = llm_model(in, CFG.llm_model);
+            if (!now || !llm_effort_ok(now, CFG.llm_effort)) CFG.llm_effort[0] = '\0';   // a level this model lacks
+        } else {
+            snprintf(CFG.llm_effort, sizeof(CFG.llm_effort), "%s", items[i].id);
+        }
+        app_save_config();
+        A.writer_menu = 0;
+    }
+}
+
 static void draw_new_view(Rectangle r) {
     DrawRectangleRec(r, T.bg);
     float pad = 28, tx = r.x + pad;
@@ -2197,7 +2962,9 @@ static void draw_new_view(Rectangle r) {
     float form_w = fminf(420, (r.width - 3 * pad) * 0.45f);
     draw_form((Rectangle){ r.x + pad, top, form_w, r.height - (top - r.y) - pad });
     float px = r.x + pad + form_w + pad;
-    draw_progress((Rectangle){ px, top - 4, r.x + r.width - pad - px, r.height - (top - r.y) - pad + 4 });
+    float pw = r.x + r.width - pad - px, wh = draw_writer((Rectangle){ px, top - 4, pw, 0 });
+    draw_progress((Rectangle){ px, top - 4 + wh, pw, r.height - (top - r.y) - pad + 4 - wh });
+    draw_writer_menu();
 }
 
 /* ================================================================ status bar & toast */
@@ -2346,6 +3113,7 @@ static void add_course_recording(const char *file, const char *course) {
     courses_slides_dir(course, slides, sizeof(slides));
     if (courses_has_pdfs(slides)) snprintf(A.slides, sizeof(A.slides), "%s", slides);
     app_add_video(file);
+    A.handed++;
     app_save_settings();
     toast(false, "Ready to transcribe: %s", base_name(file));
 }
@@ -2389,11 +3157,12 @@ static void poll_courses(void) {
         if (f.then == THEN_TRANSCRIBE) {
             add_course_recording(f.path, f.course);
         } else if (strncmp(f.path, "http", 4) != 0 && ends_with_ci(f.path, ".pdf")) {
-            app_open(f.path, f.page, -1, true);
+            app_open_for(f.course, f.path, f.page, -1);
         } else {
             plat_open(f.path);
         }
     }
+    poll_start();
 
     static double last_save;
     bool save = GetTime() - last_save > 10;
@@ -2435,15 +3204,20 @@ static void app_frame(bool live) {
     handle_drops();
     handle_shortcuts();
     poll_courses();
+    tidy_spaces();
+    refresh_pdfs();
     bool playing = false;
     for (int i = 0; i < A.ntabs; i++) {
         if (A.tabs[i].kind == TAB_VIDEO) {
             video_update(A.tabs[i].video);
             playing = playing || video_playing(A.tabs[i].video);
-        } else if (A.tabs[i].kind == TAB_PDF && i != A.active) {
+        } else if (A.tabs[i].kind == TAB_PDF && i != A.active && !A.tabs[i].beside) {
             pdf_release(A.tabs[i].pdf);   // hidden tabs keep no textures
         }
     }
+    for (int k = 0; k < A.nspaces; k++)   // pages that were still being drawn when their group was left
+        for (int i = 0; k != A.space && i < A.spaces[k].ntabs; i++)
+            if (A.spaces[k].tabs[i].kind == TAB_PDF) pdf_release(A.spaces[k].tabs[i].pdf);
     // no idle sleep while a lecture plays (screen on), nor during a transcription or downloads
     plat_keep_awake(playing ? AWAKE_DISPLAY : A.run.running || courses_downloads_active() || setup_state() == SETUP_RUNNING || update_state() == UPDATE_RUNNING
                   ? AWAKE_SYSTEM : AWAKE_NONE);
@@ -2580,6 +3354,7 @@ int main(int argc, char **argv) {
     char conf[PATH_LEN];
     app_config_file(conf, sizeof(conf), "gui.conf");
     if (setup_bundled()[0] && !FileExists(conf)) A.view = VIEW_NEW;   // first use: where the download is offered
+    app_make_space(0, "Library");
     load_settings();
     app_scan_library();
     courses_init();
@@ -2622,7 +3397,10 @@ int main(int argc, char **argv) {
     if (A.run.running) runner_cancel(&A.run);   // don't leave orphaned pipeline processes behind
     app_save_settings();
     session_save();
-    while (A.ntabs) app_close_tab(A.ntabs - 1);   // also saves the streams' positions
+    for (int k = 0; k < A.nspaces; k++) {
+        app_swap_space(k);
+        while (A.ntabs) app_close_tab(A.ntabs - 1);   // also saves the streams' positions
+    }
     plat_keep_awake(AWAKE_NONE);
     courses_shutdown();
     runner_free(&A.run);

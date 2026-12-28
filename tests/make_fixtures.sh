@@ -47,10 +47,27 @@ rm -f ./*.aux ./*.log ./*.out
 # and "compiles" its PDF by copying the notes into the output folder
 cat > fake_electra.sh <<'EOF'
 #!/bin/bash
-out=. ; videos=()
+if [[ "$1" == --llm-info ]]; then   # what `electra --llm-info` prints for the chosen tool
+    cli="$(sed -n 's/^LLM_CLI=//p' "$XDG_CONFIG_HOME/eLecTra/config")"
+    echo "a line of the user's profile"
+    if [[ $cli == claude ]]; then
+        printf 'model\topus\tOpus\t\tlow,medium,high,xhigh,max\nmodel\tsonnet\tSonnet\t\tlow,medium,high,xhigh,max\n'
+        printf 'default\topus\t\nusage\t\t5 hours\t79\tat 15:10\nusage\t\tWeek\t8\ttomorrow at 19:00\n'
+    else
+        printf 'model\tgemini-4-neon\tGemini Neon\tGemini Models\tlow,medium,high,xhigh\n'
+        printf 'model\tgemini-pro-orchestrator\tOrchestrator\tGemini Models\t\n'
+        printf 'model\tclaude-opus-5-5\tClaude Opus 5.5\tClaude and GPT models\tlow,medium,high\n'
+        printf 'default\tgemini-4-neon\thigh\n'
+        printf 'usage\tGemini Models\tWeek\t30\ttomorrow at 13:45\nusage\tClaude and GPT models\tWeek\t100\t\n'
+    fi
+    exit 0
+fi
+out=. ; videos=() ; doc="" ; tex=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -o|-c|-s) [[ "$1" == -o ]] && out="$2"; shift 2 ;;
+        --document) doc="$2"; shift 2 ;;
+        --notes) [[ -f "$2" ]] || exit 3; tex+=("$2"); shift 2 ;;
         --) shift; videos=("$@"); break ;;
         *) shift ;;
     esac
@@ -71,14 +88,34 @@ for v in "${videos[@]}"; do
         echo "[$b] >>> [$s..."
         sleep 0.2
     done
+    mkdir -p "$out/generated/$b"
+    echo "$b" > "$out/generated/$b/$b.tex"
     cp "$here/notes.pdf" "$out/$b.pdf"
     echo "[$b] Successfully compiled: $out/$b.pdf"
 done
+if [[ -n "$doc" ]]; then   # one document of them all
+    for s in "1/5] Reading the notes" "2/5] Deciding the chapters" "5/5] Compiling"; do
+        echo "[$doc] >>> [$s..."
+        sleep 0.2
+    done
+    mkdir -p "$out/generated/books/$doc"
+    outline="$out/generated/books/$doc/outline.txt"
+    [[ -f "$outline" ]] || printf 'chapter One\nchapter Two\n' > "$outline"
+    n=0
+    for t in ${tex[@]+"${tex[@]}"}; do
+        n=$((n + 1))
+        grep -qF "$t" "$outline" || echo "lecture L0$n $t" >> "$outline"
+    done
+    cp "$here/notes.pdf" "$out/$doc.pdf"
+    echo "[$doc] Successfully compiled: $out/$doc.pdf"
+fi
 echo "Done: ${#videos[@]} lectures"
 exit ${failed:-0}
 EOF
 chmod +x fake_electra.sh
 cp lecture.mp4 silent.mp4
+mkdir -p dated
+for n in "2026-03-01 a" "2026-03-02 b" "2026-03-03 c"; do cp lecture.mp4 "dated/$n.mp4"; done
 
 # Answers for the Courses view (ELECTRA_FAKE_POLIMI=<this folder>/polimi): what the scripts run in
 # WeBeep, RecMan and Webex return. The "MP4 link" of a stream is a file in the folder.
@@ -102,6 +139,14 @@ printf '%s\n' $'fake://webex/rec2\trec2-missing.mp4\t0\t1\t1\t30000\tWarm-up' > 
 # the teacher turned off downloads of this one: it plays, but it cannot be transcribed
 printf '%s\n' $'fake://webex/rec1b\trec1.mp4\t1\t0\t1\t30000\tExe 6' > stream-rec1b.tsv
 echo SIGN-IN > sources-102.tsv
+# a course with many recordings: its list scrolls
+echo $'S\tRecordings - Pradella\tfake://recman/ppl' > sources-103.tsv
+for i in $(seq 30 -1 1); do printf '%02d/11/2025 10:15\tLezione\tPPL lecture %d\t90 min\t150 MB\tfake://preview/ppl%d\n' "$i" "$i" "$i"; done > recman-ppl.tsv
+# whose downloads never end, to be stopped
+for i in $(seq 1 30); do printf 'fake://webex/ppl%d\tslow%d.mp4\t0\t1\t1\t30000\tPPL lecture %d\n' "$i" "$i" "$i" > stream-ppl$i.tsv; done
+printf '%s\n' $'F\tMaterials\tSlides\tA - Types.pdf\tA - Types.pdf\tfake://file/slow-a.pdf' \
+    $'F\tMaterials\tSlides\tB - Closures.pdf\tB - Closures.pdf\tfake://file/slow-b.pdf' \
+    $'F\tMaterials\tSlides\tC - Monads.pdf\tC - Monads.pdf\tfake://file/slides.pdf' > materials-103.tsv
 cp ../slides.pdf slides.pdf
 printf 'Lezioni: lunedi e giovedi\n' > schedule.txt
 # notes of a recording transcribed from its stream, with documents on demand: the badges link to
@@ -123,6 +168,7 @@ printf '%s\n' \
     $'L\tCourse Aim & Organization\t\tLectures calendar\t\thttps://calendar.example.com/anndl' \
     $'F\tMateriali\tLecture Slides\t00 - Intro.pdf\t00 - Intro.pdf\tfake://file/slides.pdf' \
     $'F\tMateriali\tLecture Slides\t01 - Missing.pdf\t01 - Missing.pdf\tfake://file/missing.pdf' \
+    $'F\tMateriali\tTemi d\'esame\t2025-06-12.pdf\t2025-06-12.pdf\tfake://file/slides.pdf' \
     $'F\tMateriali\t\tCourse schedule\tschedule.txt\tfake://file/schedule.txt' > materials-101.tsv
 cd ..
 echo "fixtures ready in $DIR"

@@ -1,0 +1,115 @@
+# Two tabs side by side (from build/fixtures)
+window 1320 840
+library .
+open slides.pdf
+idle
+open notes.pdf
+idle
+open lecture.mp4
+wait-until active.kind == video 5
+pause
+seek 5
+idle
+expect beside == ""
+# tabs: slides, notes, lecture. The button on another tab shows it on the right
+move 560 20
+frames 3
+click "icon:Show beside the open tab"
+idle
+expect beside == right
+expect beside.title == notes
+expect active.title == lecture
+frames 5
+screenshot shot_split.png
+# the other side scrolls under the pointer, without taking the keyboard
+scroll -5 1050 500
+frames 30
+expect beside.scroll > 100
+expect active.title == lecture
+key space
+frames 3
+expect active.playing == true
+key space
+frames 3
+expect active.playing == false
+# a click there takes the keyboard; both stay on their side
+click 1050 700
+frames 3
+expect active.title == notes
+expect beside.title == lecture
+expect beside == left
+# a link in the notes opens on the other side: first the slides, then the recording at its time
+key home
+idle
+link "Open slide"
+idle
+expect active.title == slides
+expect active.page == 2
+expect beside.title == notes
+expect beside == right
+click 1050 700
+frames 3
+expect active.title == notes
+link "Play recording"
+idle 15
+expect active.title == lecture
+expect active.playing == true
+expect beside.title == notes
+pause
+# the bar between them shares the width out; a double click makes them equal
+drag 785 400 1000 400
+frames 5
+expect "widget.Resize the two sides" >= 0.65
+screenshot shot_split_wide.png
+# narrow: every control still in its place
+wait 700
+drag 976 400 300 400
+frames 5
+screenshot shot_split_narrow.png
+key f cmd
+expect active.title == lecture
+# another tab chosen takes the active side
+tab slides
+expect active.title == slides
+expect beside.title == notes
+key f cmd
+frames 5
+type "two"
+wait-until find.done == true 5
+expect find.count == 1
+frames 3
+screenshot shot_split_find.png
+key escape
+frames 3
+expect find.open == false
+# closing the active one leaves the other alone
+tab lecture
+close
+expect beside == ""
+expect active.title == notes
+expect tabs == 2
+# a tab dropped over the view shows on that side; the open one stays active
+press 330 20
+move 400 200
+move 420 500
+frames 3
+screenshot shot_split_drop.png
+release
+frames 5
+expect beside == left
+expect beside.title == slides
+expect active.title == notes
+# dragged along the bar only, it just changes place
+drag 330 20 600 20
+frames 20
+expect tab.1 == notes
+expect beside.title == slides
+# choosing the tab beside only moves the keyboard; the button ends it
+tab slides
+expect active.title == slides
+expect beside.title == notes
+expect beside == right
+click "icon:Show one tab only"
+expect beside == ""
+expect active.title == slides
+quit

@@ -196,7 +196,26 @@ void ui_end_frame(void) {
     }
 }
 
-bool ui_hover(Rectangle r) { return CheckCollisionPointRec(inp_mouse(), r); }
+// The part of the window a scrolled list may draw in. What it hides is not there for the pointer
+// either: a row scrolled under a button must not take the button's clicks.
+static Rectangle clip;
+static bool clipped;
+
+void ui_clip(Rectangle r) {
+    clip = r;
+    clipped = true;
+    BeginScissorMode((int)r.x, (int)r.y, (int)r.width, (int)r.height);
+}
+
+void ui_unclip(void) {
+    clipped = false;
+    EndScissorMode();
+}
+
+bool ui_hover(Rectangle r) {
+    Vector2 m = inp_mouse();
+    return CheckCollisionPointRec(m, r) && (!clipped || CheckCollisionPointRec(m, clip));
+}
 void ui_set_cursor(int cursor) { U.cursor = cursor; }
 void ui_tooltip(const char *text) { snprintf(U.tooltip, sizeof(U.tooltip), "%s", text); }
 bool ui_text_focused(void) { return U.focus != 0; }
@@ -568,6 +587,16 @@ static int icon_shapes(int icon, float S, float dpi, Shape *out) {
         BOX(0.12f, 0.2f, 0.76f, 0.6f, 2, t);
         L(0.38f, 0.2f, 0.38f, 0.8f);
         break;
+    case ICON_SPLIT:
+        BOX(0.12f, 0.2f, 0.76f, 0.6f, 2, t);
+        L(0.5f, 0.2f, 0.5f, 0.8f);
+        break;
+    case ICON_LIST:   // a table of contents
+        for (int i = 0; i < 3; i++) {
+            float y = 0.27f + 0.23f * i, x = i ? 0.3f : 0.14f;
+            L(x, y, 0.86f, y);
+        }
+        break;
     case ICON_PAUSE:
         BOX(0.28f, 0.2f, 0.15f, 0.6f, 1, 0);
         BOX(0.57f, 0.2f, 0.15f, 0.6f, 1, 0);
@@ -887,6 +916,7 @@ bool ui_textfield(Rectangle r, char *buf, int cap, const char *placeholder) {
             DrawRectangleRec((Rectangle){ x + tw + 1, ty, 1.5f, F.ui.size }, T.accent);
         }
         EndScissorMode();
+        if (clipped) BeginScissorMode((int)clip.x, (int)clip.y, (int)clip.width, (int)clip.height);   // the list the field is in
     }
     return changed;
 }

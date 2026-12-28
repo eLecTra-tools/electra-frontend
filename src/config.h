@@ -7,6 +7,8 @@
 //   LLM_CLI=claude                   claude, gemini, agy or custom
 //   LLM_COMMAND=claude -p --tools ""
 //   LLM_PROMPT_MODE=stdin            stdin: the prompt goes to the command's input; arg: last argument
+//   LLM_MODEL=opus                   which model and effort it writes with, for claude and agy (not
+//   LLM_EFFORT=high                  written: the tool's own); of another tool, they are dropped
 //   RECORDINGS=stream                stream: audio read from Webex while transcribing, nothing kept
 //                                    download: the video is saved in the course folder
 //   DOCUMENTS=download               download: the course's PDFs are saved in the course folder
@@ -20,6 +22,8 @@ typedef struct {
     char llm_cli[32];          // "" when no LLM is configured yet
     char llm_command[512];
     char llm_mode[8];          // "stdin" or "arg"
+    char llm_model[64];        // "" the tool's own
+    char llm_effort[16];
     bool stream_recordings;    // RECORDINGS=stream (the default)
     bool stream_documents;     // DOCUMENTS=stream (the default is download)
 } Config;

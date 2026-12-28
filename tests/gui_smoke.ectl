@@ -132,7 +132,7 @@ expect tab.1 == online
 expect tab.2 == notes
 expect active.title == notes
 # another tab than the one shown, past both ends of the bar
-drag 300 20 1250 300
+drag 300 20 1250 40
 frames 20
 expect tab.1 == notes
 expect tab.3 == online
@@ -405,23 +405,40 @@ expect courses.recordings == 3
 expect courses.error == ""
 expect courses.updated == true
 screenshot shot_course.png
-expect courses.materials == 4
+expect courses.materials == 5
 # the files and links of the course page: download, open, the course folder as slides
 click Materials
 wait-for "00 - Intro.pdf"
+# what looks like past exams is not taken for slides, until the user says so; one by one or together
+expect courses.slides == 2
+click "item:Slides: 01 - Missing.pdf"
+expect courses.slides == 1
+click "Use all: Temi d'esame"
+expect courses.slides == 2
+click "item:Not slides: 01 - Missing.pdf"
+expect courses.slides == 3
+wait-for "button:Use as slides (3)" 1
+click "Use none: Temi d'esame"
+expect courses.slides == 2
+frames 3
 screenshot shot_materials.png
 click "00 - Intro.pdf"
 wait-until active.title == "00 - Intro" 10
 expect view == library
 tab "Artificial Neural Networks"
-click "button:Download all (2)"
+click "button:Download all (3)"
 wait-until courses.downloads == 0 10
 wait-until toast ~ "Cannot download 01 - Missing.pdf" 5
 wait-for "button:Download all (1)" 2
-click "button:Use as slides"
+click "button:Use as slides (2)"
 wait-until view == new 5
 expect form.slides ~ "materials/Artificial Neural Networks and Deep Learning"
 expect form.course == "Artificial Neural Networks and Deep Learning"
+# from the form, back to choosing them
+click "Choose the slides"
+expect view == library
+wait-for "button:Use as slides (2)" 2
+view new
 # another course than the last one: its notes go to its own folder
 expect form.output ~ "materials/Artificial Neural Networks and Deep Learning/Notes"
 expect form.videos == 0
@@ -457,7 +474,8 @@ expect config.documents == stream
 tab "Artificial Neural Networks"
 click "icon:Transcribe: Lecture 9: Transfer Learning"
 wait-until form.videos == 2 15
-expect form.video ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
+expect form.lectures ~ "2026-11-19 Lecture 9 - Transfer Learning.mp4"
+expect form.command ~ "materials/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4"
 expect form.slides ~ "/slides/Artificial Neural Networks and Deep Learning"
 # a downloaded recording plays from the course folder, not from Webex
 tab "Artificial Neural Networks"
@@ -497,6 +515,52 @@ click "Prompt: stdin"
 expect config.llm_mode == stdin
 screenshot shot_settings_custom.png
 expect llm == custom
+# the notes writer's model, effort and usage: Claude Code, then agy, whose models have levels and limits of their own
+view settings
+scroll 20 900 500
+scroll -8 900 500
+frames 5
+click "LLM: Claude Code"
+view new
+wait-until widget.usage:Week == 8 10
+expect "widget.usage:5 hours" == 79
+expect config.llm_model == ""
+click "Writer: Effort"
+click "Effort: Extra high"
+expect config.llm_effort == xhigh
+click "Writer: Model"
+frames 2
+screenshot shot_writer.png
+click "Model: Sonnet"
+expect config.llm_model == sonnet
+expect config.llm_effort == xhigh
+view settings
+click "LLM: agy"
+expect config.llm_model == ""
+expect config.llm_effort == ""
+view new
+wait-until widget.usage:Week == 30 10
+click "Writer: Effort"
+click "Effort: Extra high"
+expect config.llm_effort == xhigh
+# a model without that level goes back to its default; its own limits show
+click "Writer: Model"
+click "Model: Claude Opus 5.5"
+frames 2
+expect config.llm_model == claude-opus-5-5
+expect config.llm_effort == ""
+expect widget.usage:Week == 100
+click "Writer: Model"
+key escape
+frames 2
+click "Writer: Model"
+click "Model: Default"
+expect config.llm_model == ""
+screenshot shot_writer_agy.png
+view settings
+click "LLM: Custom command"
+view new
+expect widget.usage:Week == ""
 # transcribing course recordings: the toast says where the notes went, and the recording's row
 # links them (its sound file and its download give the same notes)
 view new
@@ -523,6 +587,122 @@ screenshot shot_course_notes.png
 click "Notes in"
 wait-until active.path ~ "/out2/2026-11-19 Lecture 9 - Transfer Learning.pdf" 5
 close
+# several lectures at once: chosen in the course page, made one document. The one with notes is used
+# as it is; one that cannot be transcribed cannot be chosen
+clear-videos
+tab "Artificial Neural Networks"
+expect courses.selected == -1
+click "button:Select"
+expect courses.selected == 0
+click "Exe 6: Convolutional Neural Networks"
+expect courses.selected == 0
+click "Lecture 9: Transfer Learning"
+expect courses.selected == 1
+click "Lecture 9: Transfer Learning"
+expect courses.selected == 0
+click "Select all: Archivio registrazioni - Matteucci"
+expect courses.selected == 1
+click "Lecture 0: warm-up"
+expect courses.selected == 2
+frames 3
+screenshot shot_course_select.png
+click "button:One document (2)"
+expect view == new
+expect courses.selected == -1
+expect form.document == "Artificial Neural Networks and Deep Learning - Course book"
+expect form.video ~ "generated/2026-11-19 Lecture 9 - Transfer Learning/2026-11-19 Lecture 9 - Transfer Learning.tex"
+# Start waits for the recording on its way; that one never comes, and the job does not begin without saying so
+click "button:Start transcription"
+wait-until form.error ~ "did not arrive" 10
+expect job.state != running
+expect form.waiting == false
+expect form.videos == 1
+set output out3
+option skip-latex on
+click "button:Make the document"
+expect form.error ~ "turn off Skip LaTeX"
+option skip-latex off
+set document "2026-11-19 Lecture 9 - Transfer Learning"
+click "button:Make the document"
+expect form.error ~ "choose another one"
+set document "Exam: part 1"
+expect form.command ~ "--document 'Exam- part 1' --notes"
+frames 3
+screenshot shot_document_form.png
+click "button:Make the document"
+wait-job 30
+expect job.videos == 2
+expect job.done == 2
+expect toast == "The document is ready: Exam- part 1"
+expect form.videos == 0
+expect form.document == ""
+frames 3
+screenshot shot_document_done.png
+wait-for "button:Chapters" 1
+click Open
+wait-until active.path ~ "/out3/Exam- part 1.pdf" 5
+close
+# it exists now: with no lectures it is built again; a new video joins it
+view new
+click "button:Start transcription"
+expect form.error ~ "at least one lecture"
+option document on
+set document "Exam: part 1"
+wait-for "icon:Edit the chapters (a text file)" 2
+click "button:Make the document"
+wait-job 30
+expect job.videos == 1
+expect job.done == 1
+option document on
+set document "Exam: part 1"
+add-video lecture.mp4 silent.mp4
+start
+wait-job 30
+expect job.failed == 1
+expect toast ~ "not in it"
+expect popup ~ "silent"
+key enter
+clear-videos
+option document off
+# the course's page lists its documents: open, add lectures (not those it has), build again
+tab "Artificial Neural Networks"
+click Documents
+wait-for "Exam- part 1" 3
+frames 3
+screenshot shot_documents.png
+click "icon:Add lectures: Exam- part 1"
+expect courses.selected == 0
+click "Lecture 9: Transfer Learning"
+expect courses.selected == 0
+click "Lecture 0: warm-up"
+expect courses.selected == 1
+frames 3
+screenshot shot_document_add.png
+wait-for "button:Add to the document (1)" 1
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+click "icon:Build again: Exam- part 1"
+expect job.state == running
+frames 5
+screenshot shot_document_making.png
+wait-job 30
+expect job.done == 1
+click "Exam- part 1"
+wait-until active.path ~ "/out3/Exam- part 1.pdf" 5
+close
+# notes written again from their transcript, without the recording
+view new
+option force-latex on
+add-video "out2/2026-11-19 Lecture 9 - Transfer Learning.pdf"
+expect form.command ~ "-fl --notes"
+start
+wait-job 30
+expect job.done == 1
+expect form.videos == 0
+option force-latex off
+tab "Artificial Neural Networks"
+click Recordings
 tab "Artificial Neural Networks"
 # a recording opens in a tab at once: a loader while Webex gives its link, then the video there
 click "Lecture 9: Transfer Learning"
@@ -598,7 +778,7 @@ click "All courses"
 click "Artificial Neural Networks and Deep Learning"
 expect courses.loading == false
 expect courses.recordings == 3
-expect courses.materials == 4
+expect courses.materials == 5
 click "Update the recordings"
 expect courses.loading == true
 wait-until courses.loading == false 5

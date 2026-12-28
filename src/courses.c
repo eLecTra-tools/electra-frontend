@@ -685,7 +685,7 @@ typedef struct {
 } Op;
 
 // Recordings waiting for their turn to be fetched (one Webex request at a time)
-#define MAX_FETCHES 32
+#define MAX_FETCHES 64
 static Op fetches[MAX_FETCHES];
 static int nfetches;
 static void queue_video(const Op *f, const char *url, const char *webex_page);
@@ -1107,7 +1107,7 @@ static void got_result(int kind, WebState st, char *res) {
 
 /* ================================================================ materials */
 
-#define MAX_DOWNLOADS 128
+#define MAX_DOWNLOADS 256
 #define PARALLEL 3
 
 typedef struct {
@@ -1119,6 +1119,7 @@ typedef struct {
     char course[256];
     int page;                // THEN_OPEN of a PDF: the page to show, -1 none
     bool audio;              // the sound of a stream into a WAV, not a download
+    bool slides;             // a PDF fetched only because a recording is to be transcribed
     AudioJob *job;
     char link[1024];         // audio: the Webex page the notes link to (written next to the WAV)
 } Download;
@@ -1313,6 +1314,120 @@ static void link_of(const char *url, char *out, int outlen) {
     if (q && !q[16]) *q = '\0';
 }
 
+/* ---- which PDFs are slides */
+
+// slides-<course id>.tsv: "+\t<folder>/<file>" or "-\t...", what the user chose against the guess.
+// The user's, like the playing positions: kept on sign-out.
+typedef struct { char key[460]; bool use; } SlideChoice;
+static SlideChoice choices[MAX_MATERIALS];
+static int nchoices;
+
+static void choices_file(char *out, int outlen) {
+    char name[64];
+    snprintf(name, sizeof(name), "slides-%d.tsv", CO.courses[CO.open].id);
+    cache_path(out, outlen, name);
+}
+
+static void load_choices(void) {
+    nchoices = 0;
+    if (CO.open < 0) return;
+    char path[2100];
+    choices_file(path, sizeof(path));
+    char *text = read_file(path), *save = NULL;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[2];
+        if (split(line, f, 2) != 2 || nchoices == MAX_MATERIALS) continue;
+        COPY(choices[nchoices].key, f[1]);
+        choices[nchoices++].use = f[0][0] == '+';
+    }
+    free(text);
+}
+
+static void choice_key(const CourseFile *m, char *out, int outlen) {
+    snprintf(out, outlen, "%s/%s", m->folder, m->file);
+}
+
+// Whole words (or, ending in *, their beginning), in lower case
+static bool has_word(const char *text, const char *const *words) {
+    char w[128];
+    int n = 0;
+    for (const char *p = text;; p++) {
+        if (*p && isalpha((unsigned char)*p)) {
+            if (n < (int)sizeof(w) - 1) w[n++] = (char)tolower((unsigned char)*p);
+            continue;
+        }
+        w[n] = '\0';
+        for (int i = 0; n && words[i]; i++) {
+            size_t len = strlen(words[i]);
+            bool prefix = words[i][len - 1] == '*';
+            if (prefix ? !strncmp(w, words[i], len - 1) : !strcmp(w, words[i])) return true;
+        }
+        n = 0;
+        if (!*p) return false;
+    }
+}
+
+bool courses_looks_like_slides(const char *section, const char *folder, const char *name) {
+    static const char *const not_slides[] = { "exam", "exams", "examination*", "midterm*", "esam*", "temaesam*", "temi", "tde", "appell*",
+        "prova", "prove", "solutions", "soluzioni", "calendar", "calendario", "schedule", "grades", "voti", "esiti", "syllabus", NULL };
+    return !has_word(section, not_slides) && !has_word(folder, not_slides) && !has_word(name, not_slides);
+}
+
+bool courses_is_slides(const CourseFile *m) {
+    if (!is_pdf_name(m->file)) return false;
+    char key[460];
+    choice_key(m, key, sizeof(key));
+    for (int i = 0; i < nchoices; i++) if (!strcmp(choices[i].key, key)) return choices[i].use;
+    return courses_looks_like_slides(m->section, m->folder, m->name) && courses_looks_like_slides("", "", m->file);
+}
+
+// The slides folder's list of what is not slides, for electra
+static void write_ignore(const char *root) {
+    size_t cap = (size_t)CO.nmaterials * 600 + 200, len;
+    char *text = malloc(cap);
+    if (!text) return;
+    len = (size_t)snprintf(text, cap, "# PDFs that are not slides, as chosen in eLecTra (Materials)\n");
+    for (int i = 0; i < CO.nmaterials; i++) {
+        const CourseFile *m = &CO.materials[i];
+        if (!is_pdf_name(m->file) || courses_is_slides(m)) continue;
+        char path[2048];
+        material_path_in(root, m, path, sizeof(path));
+        len += (size_t)snprintf(text + len, cap - len, "%s\n", path + strlen(root) + 1);
+    }
+    char file[2100];
+    snprintf(file, sizeof(file), "%s/.slides_ignore", root);
+    mkdir_p(file);
+    char *was = read_file(file);
+    if (!was || strcmp(was, text) != 0) write_file(file, text);
+    free(was);
+    free(text);
+}
+
+void courses_use_as_slides(const CourseFile *m, bool use) {
+    if (CO.open < 0 || !is_pdf_name(m->file) || courses_is_slides(m) == use) return;
+    char key[460];
+    choice_key(m, key, sizeof(key));
+    int at = 0;
+    while (at < nchoices && strcmp(choices[at].key, key) != 0) at++;
+    if (at == MAX_MATERIALS) return;
+    if (at == nchoices) nchoices++;
+    COPY(choices[at].key, key);
+    choices[at].use = use;
+    char path[2100], root[2048];
+    ensure_cache_dir();
+    choices_file(path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (f) {
+        for (int i = 0; i < nchoices; i++) fprintf(f, "%c\t%s\n", choices[i].use ? '+' : '-', choices[i].key);
+        fclose(f);
+    }
+    courses_slides_dir(CO.courses[CO.open].name, root, sizeof(root));
+    struct stat st;
+    if (stat(root, &st) == 0) write_ignore(root);   // else when the slides are fetched
+}
+
+static bool for_transcribing;   // set while a recording asks for them
+
 void courses_fetch_slides(void) {
     if (CO.open < 0) return;
     const char *course = CO.courses[CO.open].name;
@@ -1326,7 +1441,11 @@ void courses_fetch_slides(void) {
         if (!is_pdf_name(m->file)) continue;
         char path[2048], url[LINK_LEN];
         material_path_in(root, m, path, sizeof(path));
-        if (!file_exists(path)) queue_to(path, m->url, THEN_NOTHING, course);
+        if (!courses_is_slides(m)) continue;
+        if (!file_exists(path) && !find_download(path)) {
+            Download *d = queue_to(path, m->url, THEN_NOTHING, course);
+            if (d) d->slides = for_transcribing;
+        }
         link_of(m->url, url, sizeof(url));
         if (links) len += snprintf(links + len, cap - len, "%s\t%s\n", path + strlen(root) + 1, url);
     }
@@ -1337,6 +1456,7 @@ void courses_fetch_slides(void) {
         write_file(file, links);
     }
     free(links);
+    if (CO.nmaterials) write_ignore(root);
 }
 
 void courses_open_document(const char *url, int page) {
@@ -1473,6 +1593,87 @@ void courses_note_made(const char *video, const char *pdf) {
     fclose(f);
 }
 
+/* ================================================================ documents made from several lectures */
+
+// documents.tsv: "<course>\t<PDF>", wherever they were written. The user's: kept on sign-out.
+void courses_document_made(const char *course, const char *pdf) {
+    char real[PATH_MAX], path[2100];
+    if (!realpath(pdf, real) || strpbrk(course, "\t\n") || strpbrk(real, "\t\n")) return;
+    ensure_cache_dir();
+    cache_path(path, sizeof(path), "documents.tsv");
+    char *text = read_file(path), *save = NULL;
+    bool there = false;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[2];
+        there |= split(line, f, 2) == 2 && !strcmp(f[0], course) && !strcmp(f[1], real);
+    }
+    free(text);
+    FILE *f = there ? NULL : fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%s\t%s\n", course, real);
+    fclose(f);
+}
+
+static bool read_document(const char *pdf, CourseDocument *d) {
+    struct stat st;
+    const char *slash = strrchr(pdf, '/');
+    if (!slash || stat(pdf, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    memset(d, 0, sizeof(*d));
+    COPY(d->pdf, pdf);
+    base_of(pdf, d->name, sizeof(d->name));
+    d->made = (long long)st.st_mtime;
+    if (strlen(slash) > 4) snprintf(d->name, sizeof(d->name), "%.*s", (int)strlen(slash + 1) - 4, slash + 1);   // a name may hold dots
+    snprintf(d->outline, sizeof(d->outline), "%.*s/generated/books/%s/outline.txt", (int)(slash - pdf), pdf, d->name);
+    char *text = read_file(d->outline), *save = NULL;
+    if (!text) return false;
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!strncmp(line, "chapter ", 8)) d->nchapters++;
+        else if (!strncmp(line, "lecture ", 8)) {
+            const char *p = strchr(line + 8, ' ');
+            if (p && d->nlectures < MAX_DOC_LECTURES) base_of(p + 1, d->lectures[d->nlectures], sizeof(d->lectures[0]));
+            if (p) d->nlectures++;
+        }
+    }
+    if (d->nlectures > MAX_DOC_LECTURES) d->nlectures = MAX_DOC_LECTURES;
+    free(text);
+    return true;
+}
+
+static int add_document(CourseDocument *out, int n, int max, const char *pdf) {
+    char real[PATH_MAX];
+    if (n == max || !realpath(pdf, real)) return n;
+    for (int i = 0; i < n; i++) if (!strcmp(out[i].pdf, real)) return n;
+    return n + read_document(real, &out[n]);
+}
+
+static int newer_document(const void *a, const void *b) {
+    long long x = ((const CourseDocument *)a)->made, y = ((const CourseDocument *)b)->made;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+int courses_documents(const char *course, CourseDocument *out, int max) {
+    int n = 0;
+    char notes_dir[2048], dir[2200], path[2600];
+    courses_notes_dir(course, notes_dir, sizeof(notes_dir));   // those in the course's folder, also from the command line
+    snprintf(dir, sizeof(dir), "%s/generated/books", notes_dir);
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, sizeof(path), "%s/%s.pdf", notes_dir, e->d_name);
+        n = add_document(out, n, max, path);
+    }
+    if (d) closedir(d);
+    cache_path(path, sizeof(path), "documents.tsv");
+    char *text = read_file(path), *save = NULL;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[2];
+        if (split(line, f, 2) == 2 && !strcmp(f[0], course)) n = add_document(out, n, max, f[1]);
+    }
+    free(text);
+    qsort(out, (size_t)n, sizeof(*out), newer_document);
+    return n;
+}
+
 /* ================================================================ deleting a downloaded recording */
 
 // removed.tsv: "<deleted recording file>\t<its Webex playback page>", so that the notes' links to the
@@ -1596,7 +1797,9 @@ int courses_recording_state(const Recording *r, double *progress) {
 void courses_transcribe(const Recording *r) {
     int st = courses_recording_state(r, NULL);
     if (st == REC_PREPARING || st == REC_QUEUED || st == REC_DOWNLOADING) return;
+    for_transcribing = true;
     courses_fetch_slides();   // the slides of the lecture are among them
+    for_transcribing = false;
     bool audio = CFG.stream_recordings;
     if (st == REC_LOCAL) {
         char path[2048];
@@ -1616,6 +1819,94 @@ void courses_transcribe(const Recording *r) {
     } else if (nfetches < MAX_FETCHES) {
         fetches[nfetches++] = o;
     }
+}
+
+/* ---- stopping */
+
+static void drop_download(int i) {
+    Download *d = &downloads[i];
+    if (d->handle > 0) web_download_cancel(d->handle);
+    audiox_free(d->job);   // its partial file goes too
+    memmove(d, d + 1, sizeof(*d) * (size_t)(ndownloads - i - 1));
+    ndownloads--;
+}
+
+static bool stop_file(const char *path) {
+    for (int i = 0; i < ndownloads; i++) {
+        if (strcmp(downloads[i].path, path) != 0 || downloads[i].handle == DONE_WAITING) continue;
+        drop_download(i);
+        return true;
+    }
+    return false;
+}
+
+void courses_stop_material(const CourseFile *m) {
+    char path[2048];
+    courses_material_path(m, path, sizeof(path));
+    stop_file(path);
+}
+
+// The slides that only a transcription wanted, when no recording is left that wants them
+static void stop_unwanted_slides(const char *course) {
+    for (int i = 0; i < nfetches; i++) if (!strcmp(fetches[i].course, course)) return;
+    if (op.kind == OP_PLAY && op.fetch && !strcmp(op.course, course)) return;
+    for (int i = 0; i < ndownloads; i++) if (downloads[i].then == THEN_TRANSCRIBE && !strcmp(downloads[i].course, course)) return;
+    for (int i = ndownloads - 1; i >= 0; i--)
+        if (downloads[i].slides && downloads[i].then == THEN_NOTHING && !strcmp(downloads[i].course, course)) drop_download(i);
+}
+
+void courses_stop_transcribe(const Recording *r) {
+    char course[256];
+    COPY(course, CO.open >= 0 ? CO.courses[CO.open].name : "");
+    for (int i = nfetches - 1; i >= 0; i--) {
+        if (strcmp(fetches[i].key, r->key) != 0) continue;
+        memmove(&fetches[i], &fetches[i + 1], sizeof(Op) * (size_t)(nfetches - i - 1));
+        nfetches--;
+    }
+    if (op.kind == OP_PLAY && op.fetch && !strcmp(op.key, r->key)) {
+        task_cancel();
+        op_end();
+    }
+    char path[2048];   // recordings may have been set to stream or to download when it was asked for
+    target_of(r, true, path, sizeof(path));
+    stop_file(path);
+    target_of(r, false, path, sizeof(path));
+    stop_file(path);
+    stop_unwanted_slides(course);
+}
+
+int courses_busy(const char *course) {
+    int n = op.kind == OP_PLAY && op.fetch && !strcmp(op.course, course);
+    for (int i = 0; i < nfetches; i++) n += !strcmp(fetches[i].course, course);
+    for (int i = 0; i < ndownloads; i++) n += downloads[i].handle != DONE_WAITING && !strcmp(downloads[i].course, course);
+    return n;
+}
+
+int courses_stop_all(const char *course) {
+    int recordings = 0;
+    for (int i = nfetches - 1; i >= 0; i--) {
+        if (strcmp(fetches[i].course, course) != 0) continue;
+        memmove(&fetches[i], &fetches[i + 1], sizeof(Op) * (size_t)(nfetches - i - 1));
+        nfetches--;
+        recordings++;
+    }
+    if (op.kind == OP_PLAY && op.fetch && !strcmp(op.course, course)) {
+        task_cancel();
+        op_end();
+        recordings++;
+    }
+    for (int i = ndownloads - 1; i >= 0; i--) {
+        if (downloads[i].handle == DONE_WAITING || strcmp(downloads[i].course, course) != 0) continue;
+        recordings += downloads[i].then == THEN_TRANSCRIBE;
+        drop_download(i);
+    }
+    return recordings;
+}
+
+int courses_transcribe_pending(void) {
+    int n = nfetches + (op.kind == OP_PLAY && op.fetch) + (ready_path[0] && ready_then == THEN_TRANSCRIBE);
+    for (int i = 0; i < ndownloads; i++) n += downloads[i].then == THEN_TRANSCRIBE;
+    return n;
 }
 
 static bool copy_file(const char *from, const char *to) {
@@ -1695,6 +1986,10 @@ static void poll_downloads(void) {
             const char *last = strrchr(d->url, '/');
             char from[2100];
             snprintf(from, sizeof(from), "%s/%s", fake_dir, last ? last + 1 : d->url);
+            if (last && !strncmp(last, "/slow", 5)) {   // one that never ends, to be stopped
+                d->progress = 0.4;
+                continue;
+            }
             st = copy_file(from, d->path) ? WEB_DONE : WEB_FAILED;
             snprintf(msg, sizeof(msg), "no fixture %s", last ? last + 1 : d->url);
         } else if (d->handle == -2) {
@@ -1856,6 +2151,7 @@ void courses_open(int i, bool may_sign_in) {
         CO.open = i;
         CO.course_error[0] = '\0';
         load_course(CO.courses[i].id);
+        load_choices();
     }
     long long age = (long long)time(NULL) - CO.updated;
     if (CO.updated && age >= 0 && age < PAGE_FRESH) return;   // read moments ago: shown as saved

@@ -33,7 +33,7 @@ enum {
     ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_FIT, ICON_REFRESH, ICON_DOC, ICON_LIBRARY,
     ICON_SPARK, ICON_STOP, ICON_EXTERNAL, ICON_SLIDES, ICON_COPY, ICON_SIDEBAR, ICON_PAUSE, ICON_VIDEO,
     ICON_REWIND, ICON_FORWARD,  // open circular arrows ("10" goes inside, drawn as text)
-    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR, ICON_TRASH, ICON_SEARCH, ICON_UP, ICON_DOWN
+    ICON_COURSES, ICON_CHEVRON, ICON_DOWNLOAD, ICON_GEAR, ICON_TRASH, ICON_SEARCH, ICON_UP, ICON_DOWN, ICON_SPLIT, ICON_LIST
 };
 
 // Every interactive widget drawn in a frame is recorded so scripts can find and click it
@@ -52,6 +52,8 @@ void ui_begin_frame(void);
 void ui_end_frame(void);
 
 bool ui_hover(Rectangle r);
+void ui_clip(Rectangle r);   // until ui_unclip, drawing and the pointer stay in r (a scrolled list)
+void ui_unclip(void);
 // press+release inside r; a non-NULL name registers the area as an "item" widget
 bool ui_clicked(Rectangle r, const char *name);
 void ui_set_cursor(int cursor);

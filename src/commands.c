@@ -242,10 +242,19 @@ static void state_json(SB *sb) {
 // Flat values for `get` and `expect`
 static bool state_value(const char *key, char *out, int len) {
     Tab *t = app_active_tab();
+    char as_active[128];
+    if (!strcmp(key, "beside")) return snprintf(out, len, "%s", !app_beside_tab() ? "" : A.beside_left ? "left" : "right"), true;
+    if (!strncmp(key, "beside.", 7)) {   // beside.title, beside.page...: as active.*, of the tab beside
+        if (!(t = app_beside_tab())) return out[0] = '\0', true;
+        snprintf(as_active, sizeof(as_active), "active.%s", key + 7);
+        key = as_active;
+    }
     Runner *r = &A.run;
 #define OUT(...) (snprintf(out, len, __VA_ARGS__), true)
     if (!strcmp(key, "view")) return OUT("%s", view_name());
     if (!strcmp(key, "sidebar")) return OUT("%s", A.sidebar_open ? "true" : "false");
+    if (!strcmp(key, "space")) return OUT("%s", A.spaces[A.space].name);   // the group of tabs shown
+    if (!strcmp(key, "spaces")) return OUT("%d", A.nspaces);
     if (!strcmp(key, "tabs")) return OUT("%d", A.ntabs);
     if (!strncmp(key, "tab.", 4)) {   // the title of the nth tab in the bar, "" if none
         int n = atoi(key + 4);
@@ -289,11 +298,24 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "form.slides")) return OUT("%s", A.slides);
     if (!strcmp(key, "form.output")) return OUT("%s", A.output);
     if (!strcmp(key, "form.videos")) return OUT("%d", A.nvideos);
+    if (!strcmp(key, "form.lectures")) {   // their file names, in the order they are transcribed
+        out[0] = '\0';
+        for (int i = 0; i < A.nvideos; i++) {
+            const char *b = strrchr(A.videos[i], '/');
+            size_t n = strlen(out);
+            snprintf(out + n, (size_t)len - n, "%s%s", i ? ", " : "", b ? b + 1 : A.videos[i]);
+        }
+        return true;
+    }
     if (!strcmp(key, "form.video")) return OUT("%s", A.nvideos ? A.videos[A.nvideos - 1] : "");   // the last added
+    if (!strcmp(key, "form.document")) return OUT("%s", A.opt_document ? A.doc_name : "");
+    if (!strcmp(key, "form.waiting")) return OUT("%s", A.start_waiting ? "true" : "false");
     if (!strcmp(key, "llm")) return OUT("%s", A.llm);   // as the status bar shows it
     if (!strcmp(key, "config.recordings")) return OUT("%s", CFG.stream_recordings ? "stream" : "download");
     if (!strcmp(key, "config.documents")) return OUT("%s", CFG.stream_documents ? "stream" : "download");
     if (!strcmp(key, "config.llm")) return OUT("%s", CFG.llm_cli);
+    if (!strcmp(key, "config.llm_model")) return OUT("%s", CFG.llm_model);
+    if (!strcmp(key, "config.llm_effort")) return OUT("%s", CFG.llm_effort);
     if (!strcmp(key, "config.llm_command")) return OUT("%s", CFG.llm_command);
     if (!strcmp(key, "config.llm_mode")) return OUT("%s", CFG.llm_mode);
     if (!strcmp(key, "form.command")) {
@@ -316,9 +338,16 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "courses.updated")) return OUT("%s", CO.open >= 0 && CO.updated ? "true" : "false");
     if (!strcmp(key, "courses.sources")) return OUT("%d", CO.nsources);
     if (!strcmp(key, "courses.recordings")) return OUT("%d", CO.nrecs);
+    if (!strcmp(key, "courses.slides")) {   // the PDFs used as slides
+        int n = 0;
+        for (int i = 0; i < CO.nmaterials; i++) n += courses_is_slides(&CO.materials[i]);
+        return OUT("%d", n);
+    }
+    if (!strcmp(key, "courses.selected")) return OUT("%d", courses_selected());
     if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");
     if (!strcmp(key, "courses.materials")) return OUT("%d", CO.nmaterials);
     if (!strcmp(key, "clipboard")) return OUT("%s", app_copied_text());
+    if (!strcmp(key, "courses.busy")) return OUT("%d", CO.open >= 0 ? courses_busy(CO.courses[CO.open].name) : 0);
     if (!strcmp(key, "courses.downloads")) return OUT("%d", courses_downloads_active());
     if (!strncmp(key, "active.", 7)) {
         const char *k = key + 7;
@@ -707,6 +736,10 @@ static int c_tab(SB *out) {
     int idx = atoi(arg(1)) - 1;
     if (idx < 0) {
         for (int i = 0; i < A.ntabs; i++) if (strcasestr(app_tab_title(&A.tabs[i]), arg(1))) { idx = i; break; }
+        for (int k = 0; idx < 0 && k < A.nspaces; k++) {   // or in another group
+            for (int i = 0; k != A.space && idx < 0 && i < A.spaces[k].ntabs; i++) if (strcasestr(app_tab_title(&A.spaces[k].tabs[i]), arg(1))) idx = i;
+            if (idx >= 0) app_enter_space(k);
+        }
     }
     if (idx < 0 || idx >= A.ntabs) return fail(out, "no such tab");
     app_set_active(idx);   // as a click on the tab: the place left goes on the history
@@ -927,7 +960,7 @@ static int c_speed(SB *out) {
 }
 
 static int c_set(SB *out) {
-    if (P.argc != 3) return fail(out, "usage: set course|slides|output|electra <value>");
+    if (P.argc != 3) return fail(out, "usage: set course|slides|output|electra|document <value>");
     const char *f = arg(1), *v = arg(2);
     if (!strcmp(f, "course")) snprintf(A.course, sizeof(A.course), "%s", v);
     else if (!strcmp(f, "slides")) snprintf(A.slides, sizeof(A.slides), "%s", v);
@@ -937,7 +970,8 @@ static int c_set(SB *out) {
         if (strchr(v, '/') && v[0] != '/') abs_path(v, A.electra, sizeof(A.electra));
         else snprintf(A.electra, sizeof(A.electra), "%s", v);
     }
-    else return fail(out, "fields: course slides output electra");
+    else if (!strcmp(f, "document")) snprintf(A.doc_name, sizeof(A.doc_name), "%s", v);
+    else return fail(out, "fields: course slides output electra document");
     return C_OK;
 }
 
@@ -949,7 +983,8 @@ static int c_option(SB *out) {
     else if (!strcmp(n, "skip-latex")) opt = &A.opt_skip_latex;
     else if (!strcmp(n, "sequential")) opt = &A.opt_sequential;
     else if (!strcmp(n, "denoise")) opt = &A.opt_denoise;
-    if (!opt || (strcmp(arg(2), "on") && strcmp(arg(2), "off"))) return fail(out, "usage: option force|force-latex|skip-latex|sequential|denoise on|off");
+    else if (!strcmp(n, "document")) opt = &A.opt_document;
+    if (!opt || (strcmp(arg(2), "on") && strcmp(arg(2), "off"))) return fail(out, "usage: option force|force-latex|skip-latex|sequential|denoise|document on|off");
     *opt = !strcmp(arg(2), "on");
     return C_OK;
 }
@@ -1020,7 +1055,7 @@ static bool app_busy(void) {
     if (!inp_queue_empty() || plat_dialog_busy()) return true;
     for (int i = 0; i < A.ntabs; i++) {
         Tab *t = &A.tabs[i];
-        if (i == A.active && t->kind == TAB_PDF && pdf_busy(t->pdf)) return true;
+        if ((i == A.active || t->beside) && t->kind == TAB_PDF && pdf_busy(t->pdf)) return true;
         if (t->kind == TAB_VIDEO && video_seeking(t->video)) return true;
     }
     return fabsf(A.sidebar_w - (A.sidebar_open ? SIDEBAR_W : 0)) > 0.01f;

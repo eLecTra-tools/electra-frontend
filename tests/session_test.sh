@@ -50,6 +50,8 @@ frames 10
 expect tabs == 6
 set output keep
 add-video lecture.mp4
+option document on
+set document "My document"
 tab notes
 idle
 frames 5
@@ -78,6 +80,7 @@ expect tab.5 == slides
 expect window.w == 1130
 expect window.h == 770
 expect form.videos == 1
+expect form.document == "My document"
 expect toast == ""
 # the others are where they were too, once shown; videos wait
 tab slides
@@ -140,6 +143,52 @@ app fourth <<'E'
 expect active.title == notes
 expect tabs == 4
 expect tab.1 == "Artificial Neural Networks and Deep Learning"
+expect beside == ""
+# two tabs side by side come back so, each on its side
+drag 360 20 330 500
+frames 10
+expect beside == left
+frames 3
+quit
+E
+app fifth <<'E'
+expect active.title == notes
+expect beside == left
+expect beside.title == "Artificial Neural Networks and Deep Learning"
+# a second group, and the general one
+view courses
+click "item:Principles of Programming Languages"
+frames 5
+click Library
+open slides.pdf
+frames 5
+quit
+E
+app sixth <<'E'
+expect space == Library
+expect spaces == 3
+expect tabs == 1
+expect active.title == slides
+click "item:tabs:Artificial Neural Networks and Deep Learning"
+expect active.title == notes
+expect beside == left
+back
+expect space == Library
+click "item:tabs:Principles of Programming Languages"
+frames 5
+expect tabs == 1
+quit
+E
+# a session of 1.0, with a course among the other tabs: the course gets its own
+printf 'window\t100\t100\t1130\t770\nview\t0\ncourse\t1\t101\tArtificial Neural Networks and Deep Learning\npdf\t0\t1\t1.0000\t0\t0.0\t0.0\t%s\nback\t0.0\t-1.0\t%s\n' \
+    "$T/notes.pdf" "$T/notes.pdf" > "$T/config/eLecTra/session"
+app seventh <<'E'
+expect spaces == 2
+expect space == "Artificial Neural Networks and Deep Learning"
+expect tabs == 1
+back
+expect space == Library
+expect active.title == notes
 quit
 E
 echo "session: ok"

@@ -125,6 +125,14 @@ static void finish_line(Runner *r) {
     r->partial_len = 0;
 }
 
+void runner_add_document(Runner *r, const char *name) {
+    RunVideo *v = &r->videos[r->nvideos++];
+    snprintf(v->base, sizeof(v->base), "%s", name);
+    snprintf(v->video, sizeof(v->video), "%s/%s.pdf", r->out_dir, name);
+    v->document = true;
+    set_label(v, "One document of these lectures");
+}
+
 /* ---------------------------------------------------------------- process */
 
 #ifdef _WIN32
@@ -157,6 +165,12 @@ bool runner_start(Runner *r, const char *electra, const char *const *args, int n
         char *dot = strrchr(v->base, '.');
         if (dot && dot != v->base) *dot = '\0';
         set_label(v, "Waiting");
+        size_t len = strlen(videos[i]);
+        if (len > 4 && !strcmp(videos[i] + len - 4, ".tex")) {   // a lecture that has its notes, for a document
+            v->status = RV_DONE;
+            v->stage = RUN_STAGES;
+            set_label(v, "Notes ready");
+        }
     }
 
     // the user's login shell, so electra finds what their profile puts on PATH (an app started from

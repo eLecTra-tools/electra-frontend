@@ -1,0 +1,84 @@
+# What is above a scrolled list answers to clicks, wherever the rows are under it
+window 1100 760
+view courses
+click "button:Sign in"
+wait-until courses.signed_in == true 10
+click "Principles of Programming Languages"
+wait-until courses.recordings == 30 10
+wait-until courses.loading == false 10
+scroll -2 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+scroll -1 700 500
+frames 3
+click "button:Select"
+expect courses.selected == 0
+click "button:Cancel"
+expect courses.selected == -1
+click Documents
+wait-for "button:Choose lectures" 1
+click Recordings
+# and a click there does not open the recording under it
+expect courses.opening == false
+expect tabs == 1
+quit

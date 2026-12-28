@@ -16,7 +16,7 @@
 #include <time.h>
 
 static float list_scroll, course_scroll, files_scroll;
-static int course_tab;   // 0 recordings, 1 materials
+static int course_tab;   // 0 recordings, 1 materials, 2 documents
 static int scrolled_course = -1;
 
 static void fmt_clock(double s, char *out, int outlen) {
@@ -140,7 +140,7 @@ static void draw_course_list(Rectangle r, float top) {
         ui_text_in(F.ui, CO.loading ? "Reading your courses..." : "No courses on WeBeep", (Rectangle){ list.x, list.y + 20, list.width, 24 }, 1, T.muted);
         return;
     }
-    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    ui_clip(list);
     for (int k = 0; k < ny; k++) {
         if (y + head_h > list.y && y < list.y + list.height)
             ui_text(F.small, years[k][0] ? years[k] : "OTHER", list.x + pad, y + 16, k == 0 ? T.accent_hi : T.faint);
@@ -162,7 +162,7 @@ static void draw_course_list(Rectangle r, float top) {
             if (ui_clicked(it, visible ? c->name : NULL) && ui_hover(list)) app_open_course(i);   // in its own tab
         }
     }
-    EndScissorMode();
+    ui_unclip();
 }
 
 /* ---- the notes of a recording */
@@ -348,8 +348,7 @@ static void draw_delete_confirm(Rectangle view) {
     }
     if (ui_button(go, "Move to Trash", BTN_DANGER, ICON_TRASH)) {
         del_key[0] = '\0';
-        for (int i = A.ntabs - 1; i >= 0; i--)   // a tab playing it closes first (its file goes away)
-            if (A.tabs[i].kind == TAB_VIDEO && !strcmp(video_path(A.tabs[i].video), path)) app_close_tab(i);
+        app_close_file(path);   // a tab playing it closes first (its file goes away)
         char err[512] = "";
         if (courses_delete_recording(rec, err, sizeof(err))) toast(false, "Moved %s to the Trash", base ? base + 1 : path);
         else {
@@ -406,10 +405,21 @@ static float transcribe_action(Rectangle it, float right, const Recording *rec, 
     int st = courses_recording_state(rec, &progress);
     *on_button = false;
     if (st == REC_PREPARING || st == REC_QUEUED || st == REC_DOWNLOADING) {
+        Rectangle stop = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
+        *on_button = ui_hover(stop);
+        char name[320];
+        snprintf(name, sizeof(name), "Stop: %s", rec->title);
+        if (ui_icon_button(stop, ICON_X, name, visible)) {
+            courses_stop_transcribe(rec);
+            if (A.start_waiting && A.expected > 0) A.expected--;   // not one that failed to come
+            return 38;
+        }
+        if (*on_button) ui_tooltip("Stop: it is not downloaded nor transcribed");
+        right -= 34;
         Rectangle box = { right - 110, it.y, 110, it.height };
         if (st != REC_DOWNLOADING) {
             ui_text_in(F.small, st == REC_PREPARING ? "Asking Webex..." : "Waiting...", box, 2, T.muted);
-            return 120;
+            return 154;
         }
         char pct[32] = "Downloading";
         if (progress >= 0) snprintf(pct, sizeof(pct), "Downloading %d%%", (int)(progress * 100));
@@ -417,7 +427,7 @@ static float transcribe_action(Rectangle it, float right, const Recording *rec, 
         Rectangle bar = { box.x + 10, it.y + it.height / 2 + 9, box.width - 10, 3 };
         ui_rounded(bar, 1, T.border);
         if (progress >= 0) ui_rounded((Rectangle){ bar.x, bar.y, bar.width * (float)progress, bar.height }, 1, T.accent);
-        return 120;
+        return 154;
     }
     Rectangle btn = { right - 30, it.y + (it.height - 30) / 2, 30, 30 };
     *on_button = ui_hover(btn);
@@ -512,6 +522,23 @@ static void use_course_for_transcription(const char *dir) {
 
 // visible: entirely inside the list (registered for scripts); in_list: the pointer is over the list
 static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_list) {
+    // at the left end of a PDF: whether transcriptions use it as slides
+    bool pdf = is_pdf(m), slides = courses_is_slides(m);
+    if (pdf) {
+        Rectangle b = { it.x, it.y + (it.height - 30) / 2, 30, 30 };
+        bool over = ui_hover(b) && in_list;
+        char name[320];
+        snprintf(name, sizeof(name), "%s: %s", slides ? "Slides" : "Not slides", m->name);
+        ui_rounded(b, 0.3f, slides ? T.accent_soft : over ? T.surface_hi : T.bg);
+        ui_icon(ICON_SLIDES, (Rectangle){ b.x + 7, b.y + 7, 16, 16 }, slides ? T.accent_hi : T.faint);
+        if (over) {
+            ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            ui_tooltip(slides ? "Used as slides by transcriptions. Click to leave it out" : "Not used by transcriptions. Click to use it as slides");
+        }
+        if (ui_clicked(b, visible ? name : NULL) && in_list) courses_use_as_slides(m, !slides);
+    }
+    it.x += 38;
+    it.width -= 38;
     bool hover = ui_hover(it) && in_list;
     ui_rounded(it, 0.2f, hover ? T.surface_hi : T.surface);
     bool link = !m->file[0];
@@ -522,6 +549,16 @@ static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_li
 
     // right side: the state
     Rectangle state = { right - 110, it.y, 110, it.height };
+    bool on_stop = false;
+    if (st == MAT_QUEUED || st == MAT_DOWNLOADING) {
+        Rectangle stop = { right - 26, it.y + (it.height - 28) / 2, 28, 28 };
+        on_stop = ui_hover(stop) && in_list;
+        char name[320];
+        snprintf(name, sizeof(name), "Stop: %s", m->name);
+        if (ui_icon_button(stop, ICON_X, name, visible) && in_list) courses_stop_material(m);
+        if (on_stop) ui_tooltip("Stop this download");
+        state.x -= 32;
+    }
     if (link) ui_text_in(F.small, "Opens in the browser", state, 2, T.faint);
     else if (st == MAT_LOCAL) {
         ui_icon(ICON_CHECK, (Rectangle){ state.x + state.width - 14, state.y + (state.height - 14) / 2, 14, 14 }, T.success);
@@ -551,11 +588,37 @@ static void file_row(Rectangle it, const CourseFile *m, bool visible, bool in_li
     }
     ui_text_in(F.ui, m->name, (Rectangle){ lx, it.y, right - lx, it.height }, 0, T.text);
 
+    if (on_stop) {   // the row must not take the press from it
+        if (visible) ui_register("item", m->name, NULL, it, true);
+        return;
+    }
     if (hover) {
         ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
         ui_tooltip(link ? m->url : st == MAT_LOCAL ? "Open" : "Download and open");
     }
     if (ui_clicked(it, visible ? m->name : NULL) && in_list) courses_material_get(m, THEN_OPEN);
+}
+
+// At the right end of a group's title: how many of its PDFs are slides, and all of them or none at a click
+static void group_slides(Rectangle h, int first, bool in_list) {
+    const CourseFile *g = &CO.materials[first];
+    int pdfs = 0, used = 0, end = first;
+    for (; end < CO.nmaterials && !strcmp(CO.materials[end].section, g->section) && !strcmp(CO.materials[end].folder, g->folder); end++) {
+        pdfs += is_pdf(&CO.materials[end]);
+        used += courses_is_slides(&CO.materials[end]);
+    }
+    if (!pdfs) return;
+    char what[64], name[320];
+    snprintf(what, sizeof(what), "%d of %d used as slides", used, pdfs);
+    const char *act = used ? "Use none" : "Use all";
+    snprintf(name, sizeof(name), "%s: %s", act, g->folder[0] ? g->folder : g->section);
+    Rectangle b = { h.x + h.width - 62, h.y, 62, h.height };
+    bool over = ui_hover(b) && in_list;
+    ui_text_in(F.small, act, b, 2, over ? T.text : T.accent_hi);
+    ui_text_in(F.small, what, (Rectangle){ b.x - 180, h.y, 168, h.height }, 2, T.faint);
+    if (over) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+    if (ui_clicked(b, name) && in_list)
+        for (int i = first; i < end; i++) courses_use_as_slides(&CO.materials[i], !used);
 }
 
 static void draw_materials(Rectangle r, float top) {
@@ -575,17 +638,21 @@ static void draw_materials(Rectangle r, float top) {
         content += row_h + 4;
     }
     float y = list.y - scroll_area(list, &files_scroll, content);
-    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    ui_clip(list);
     for (int i = 0; i < CO.nmaterials; i++) {
         const CourseFile *m = &CO.materials[i], *p = i ? &CO.materials[i - 1] : NULL;
         if (!p || strcmp(p->section, m->section)) {
-            if (y + head_h > list.y && y < list.y + list.height) ui_text(F.bold, m->section[0] ? m->section : "Course page", list.x + pad, y + 16, T.text);
+            if (y + head_h > list.y && y < list.y + list.height) {
+                ui_text(F.bold, m->section[0] ? m->section : "Course page", list.x + pad, y + 16, T.text);
+                if (!m->folder[0]) group_slides((Rectangle){ list.x + pad, y + 12, list.width - 2 * pad, 24 }, i, ui_hover(list));
+            }
             y += head_h;
         }
         if (m->folder[0] && (!p || strcmp(p->folder, m->folder) || strcmp(p->section, m->section))) {
             if (y + sub_h > list.y && y < list.y + list.height) {
                 ui_icon(ICON_FOLDER, (Rectangle){ list.x + pad, y + 7, 16, 16 }, T.muted);
-                ui_text_in(F.small, m->folder, (Rectangle){ list.x + pad + 24, y, list.width - 2 * pad - 24, sub_h }, 0, T.muted);
+                ui_text_in(F.small, m->folder, (Rectangle){ list.x + pad + 24, y, list.width - 2 * pad - 24 - 250, sub_h }, 0, T.muted);
+                group_slides((Rectangle){ list.x + pad, y, list.width - 2 * pad, sub_h }, i, ui_hover(list));
             }
             y += sub_h;
         }
@@ -595,18 +662,351 @@ static void draw_materials(Rectangle r, float top) {
         bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
         file_row(it, m, visible, ui_hover(list));
     }
-    EndScissorMode();
+    ui_unclip();
 }
 
-// "Recordings 37 | Materials 14"
+/* ---- choosing recordings: to transcribe them together, or make one document of them */
+
+static bool choosing;
+static char chosen[RUN_MAX_VIDEOS][160];   // their keys
+static int nchosen;
+static CourseDocument add_to;              // the document they join, name "" for a new one
+
+static bool in_document(const Recording *rec) {
+    if (!add_to.name[0]) return false;
+    char base[400];
+    courses_recording_base(rec, base, sizeof(base));
+    for (int i = 0; i < add_to.nlectures; i++) if (!strcmp(add_to.lectures[i], base)) return true;
+    return false;
+}
+
+static void start_choosing(const CourseDocument *doc) {
+    choosing = true;
+    nchosen = 0;
+    if (doc) add_to = *doc;
+    else add_to.name[0] = '\0';
+    menu_key[0] = del_key[0] = '\0';
+    course_tab = 0;
+}
+
+int courses_selected(void) { return choosing ? nchosen : -1; }
+
+static int chosen_at(const Recording *rec) {
+    for (int i = 0; i < nchosen; i++) if (!strcmp(chosen[i], rec->key)) return i;
+    return -1;
+}
+
+// The LaTeX of the notes a recording has already
+static bool tex_of(const Recording *rec, char *out, int outlen) {
+    NotePath paths[MAX_NOTES];
+    int n = notes_of(rec, paths);
+    for (int i = 0; i < n; i++) if (app_notes_tex(paths[i], out, (size_t)outlen)) return true;
+    return false;
+}
+
+static bool can_choose(const Recording *rec) {
+    if (in_document(rec)) return false;
+    char tex[4096];
+    return courses_recording_state(rec, NULL) != REC_NO_DOWNLOAD || tex_of(rec, tex, sizeof(tex));
+}
+
+static void choose(const Recording *rec, bool on) {
+    int at = chosen_at(rec);
+    if (on && at < 0 && can_choose(rec)) {
+        if (nchosen == RUN_MAX_VIDEOS) toast(true, "At most 64 recordings at a time", NULL);
+        else snprintf(chosen[nchosen++], sizeof(chosen[0]), "%s", rec->key);
+    } else if (!on && at >= 0) {
+        memmove(chosen[at], chosen[at + 1], (size_t)(nchosen - at - 1) * sizeof(chosen[0]));
+        nchosen--;
+    }
+}
+
+static void choosing_row(Rectangle it, const Recording *rec, bool hover, bool visible) {
+    bool on = chosen_at(rec) >= 0, can = can_choose(rec);
+    ui_rounded(it, 0.18f, on ? T.accent_soft : hover && can ? T.surface_hi : T.surface);
+    Rectangle box = { it.x + 16, it.y + (it.height - 20) / 2, 20, 20 };
+    ui_rounded(box, 0.3f, on ? T.accent : T.panel);
+    if (on) ui_icon(ICON_CHECK, (Rectangle){ box.x + 3, box.y + 3, 14, 14 }, WHITE);
+    else if (can) ui_rounded_lines(box, 0.3f, 1, T.muted);
+    char tex[4096], date[48], line[128];
+    bool notes = tex_of(rec, tex, sizeof(tex)), there = in_document(rec);
+    float right = it.x + it.width - 14;
+    if (notes || !can) {
+        ui_text_in(F.small, there ? "In the document" : notes ? "Notes ready" : "Downloads are off", (Rectangle){ right - 120, it.y, 120, it.height }, 2, notes && !there ? T.success : T.faint);
+        right -= 130;
+    }
+    fmt_date(rec->date, date, sizeof(date));
+    snprintf(line, sizeof(line), "%s%s%s%s%s", rec->kind, rec->kind[0] && date[0] ? "  -  " : "", date, rec->duration[0] ? "  -  " : "", rec->duration);
+    float x = it.x + 54;
+    ui_text_in(F.small, line, (Rectangle){ x, it.y + 8, right - x, 20 }, 0, T.muted);
+    ui_text_in(F.bold, rec->title, (Rectangle){ x, it.y + 28, right - x, 22 }, 0, can ? T.text : T.muted);
+    if (hover && can) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+    else if (hover && !there) ui_tooltip("The teacher turned off downloads of this recording, so it cannot be transcribed");
+    if (ui_clicked(it, visible ? rec->title : NULL) && hover) choose(rec, !on);
+}
+
+// "Lectures 2026-10-22 to 2026-11-11", or the course book when they are all there
+static void document_name(char *out, int outlen) {
+    int first = 0, last = 0;
+    bool all = true;
+    for (int i = 0; i < CO.nrecs; i++) {
+        const Recording *rec = &CO.recs[i];
+        if (chosen_at(rec) < 0) {
+            all &= !can_choose(rec);
+            continue;
+        }
+        int d, m, y;
+        if (sscanf(rec->date, "%d/%d/%d", &d, &m, &y) != 3) continue;
+        int day = y * 10000 + m * 100 + d;
+        if (!first || day < first) first = day;
+        if (day > last) last = day;
+    }
+    if (all) snprintf(out, outlen, "%.130s - Course book", CO.courses[CO.open].name);
+    else if (!first) snprintf(out, outlen, "Lectures");
+    else {
+        int n = snprintf(out, outlen, "Lectures %04d-%02d-%02d", first / 10000, first / 100 % 100, first % 100);
+        if (last != first) snprintf(out + n, (size_t)(outlen - n), " to %04d-%02d-%02d", last / 10000, last / 100 % 100, last % 100);
+    }
+}
+
+static long long recorded_at(const Recording *rec) {   // "19/11/2026 14:24" -> 202611191424, 0 without a date
+    int d, m, y, h = 0, min = 0;
+    return sscanf(rec->date, "%d/%d/%d %d:%d", &d, &m, &y, &h, &min) >= 3 ? (((y * 100LL + m) * 100 + d) * 100 + h) * 100 + min : 0;
+}
+
+static void hand_over_chosen(bool document) {
+    app_form_course(CO.courses[CO.open].name);
+    if (document) {
+        A.opt_document = true;
+        if (add_to.name[0]) {
+            snprintf(A.doc_name, sizeof(A.doc_name), "%s", add_to.name);
+            snprintf(A.output, sizeof(A.output), "%.*s", (int)(strrchr(add_to.pdf, '/') - add_to.pdf), add_to.pdf);
+        } else {
+            document_name(A.doc_name, sizeof(A.doc_name));
+        }
+    }
+    // the earliest first: that is how they are fetched, transcribed and put in the document
+    const Recording *order[RUN_MAX_VIDEOS];
+    int n = 0;
+    for (int i = 0; i < CO.nrecs && n < RUN_MAX_VIDEOS; i++) {
+        const Recording *rec = &CO.recs[i];
+        if (chosen_at(rec) < 0) continue;
+        int k = n++;
+        for (; k > 0 && recorded_at(order[k - 1]) > recorded_at(rec); k--) order[k] = order[k - 1];
+        order[k] = rec;
+    }
+    for (int i = 0; i < n; i++) {
+        const Recording *rec = order[i];
+        char tex[4096];
+        if (document && tex_of(rec, tex, sizeof(tex))) app_add_video(tex);   // written once: used as they are
+        else courses_transcribe(rec);
+    }
+    app_save_settings();
+    choosing = false;
+    nchosen = 0;
+    A.view = VIEW_NEW;
+}
+
+// Under the list: what to do with the chosen ones
+static void choosing_bar(Rectangle r) {
+    DrawRectangleRec(r, T.panel);
+    DrawRectangleRec((Rectangle){ r.x, r.y, r.width, 1 }, T.border);
+    float x = r.x + r.width - 16, y = r.y + (r.height - 34) / 2;
+    char label[48];
+    bool adding = add_to.name[0] != '\0';
+    snprintf(label, sizeof(label), adding ? "Add to the document (%d)" : "One document (%d)", nchosen);
+    float w = ui_measure(F.ui, label).x + 48;
+    Rectangle one = { x -= w, y, w, 34 };
+    if (ui_button(one, label, nchosen ? BTN_PRIMARY : BTN_SECONDARY, ICON_DOC) && nchosen) {
+        hand_over_chosen(true);
+        return;
+    }
+    if (ui_hover(one)) ui_tooltip("One PDF of these lectures, with chapters by topic. Notes that exist are used as they are");
+    if (!adding) {
+        w = ui_measure(F.ui, "Transcribe").x + 28;
+        Rectangle each = { x -= w + 8, y, w, 34 };
+        if (ui_button(each, "Transcribe", BTN_SECONDARY, ICON_NONE) && nchosen) {
+            hand_over_chosen(false);
+            return;
+        }
+        if (ui_hover(each)) ui_tooltip("Separate notes for each lecture");
+    }
+    if (ui_button((Rectangle){ x -= 78, y, 70, 34 }, "Cancel", BTN_GHOST, ICON_NONE)) {
+        choosing = false;
+        nchosen = 0;
+    }
+    if (x - r.x > 200) ui_text_in(F.ui, adding ? add_to.name : nchosen ? "" : "Click the lectures you want", (Rectangle){ r.x + 28, r.y, x - r.x - 36, r.height }, 0, T.muted);
+}
+
+/* ---- documents made from several lectures */
+
+static CourseDocument docs[MAX_DOCS];
+static int ndocs;
+static float docs_scroll;
+
+static void read_docs(void) {   // the folders are looked at every other second, and after a job
+    static int course = -1;
+    static double at;
+    static bool was_running;
+    if (course == CO.open && GetTime() - at < 2 && was_running == A.run.running) return;
+    course = CO.open;
+    at = GetTime();
+    was_running = A.run.running;
+    ndocs = courses_documents(CO.courses[CO.open].name, docs, MAX_DOCS);
+}
+
+// The document of the running job, when it is this course's
+static const RunVideo *doc_being_made(void) {
+    if (!A.run.running || strcmp(A.run_course, CO.courses[CO.open].name) != 0) return NULL;
+    for (int i = 0; i < A.run.nvideos; i++) if (A.run.videos[i].document) return &A.run.videos[i];
+    return NULL;
+}
+
+// From its table of contents as it is now (edited by hand, say): the LLM is not asked
+static void build_again(const CourseDocument *d) {
+    if (A.run.running) {
+        toast(true, "A transcription is running: try again when it is done", NULL);
+        return;
+    }
+    if (A.nvideos || A.start_waiting) {
+        toast(true, "Lectures are waiting in New transcription: start or clear them first", NULL);
+        return;
+    }
+    char output[PATH_LEN];
+    snprintf(output, sizeof(output), "%s", A.output);
+    bool same = !strcmp(A.course, CO.courses[CO.open].name);
+    app_form_course(CO.courses[CO.open].name);
+    snprintf(A.output, sizeof(A.output), "%.*s", (int)(strrchr(d->pdf, '/') - d->pdf), d->pdf);
+    A.opt_document = true;
+    snprintf(A.doc_name, sizeof(A.doc_name), "%s", d->name);
+    if (!app_start_job()) toast(true, "%s", A.form_error);
+    if (same) snprintf(A.output, sizeof(A.output), "%s", output);
+}
+
+static void document_row(Rectangle it, const CourseDocument *d, bool visible, bool in_list) {
+    bool hover = ui_hover(it) && in_list;
+    const RunVideo *run = doc_being_made();
+    bool busy = run && !strcmp(run->base, d->name);
+    ui_rounded(it, 0.15f, hover ? T.surface_hi : T.surface);
+    Vector2 c = { it.x + 26, it.y + it.height / 2 };
+    if (busy) ui_spinner(c, 8, T.accent);
+    else ui_icon(ICON_DOC, (Rectangle){ c.x - 10, c.y - 10, 20, 20 }, hover ? T.accent : T.muted);
+
+    float right = it.x + it.width - 10, by = it.y + (it.height - 30) / 2;
+    static const struct { int icon; const char *name, *tip; } acts[] = {
+        { ICON_FOLDER, "Show in Finder", "Show the PDF in Finder" },
+        { ICON_REFRESH, "Build again", "Build it again from its chapters, without asking the AI" },
+        { ICON_LIST, "Edit the chapters", "Edit its chapters (a text file), then build it again" },
+        { ICON_PLUS, "Add lectures", "Add lectures to it" },
+    };
+    bool on_button = false;
+    for (int i = 0; i < 4; i++) {
+        Rectangle b = { right -= 34, by, 30, 30 };
+        char name[320];
+        snprintf(name, sizeof(name), "%s: %s", acts[i].name, d->name);
+        on_button |= ui_hover(b);
+        if (ui_icon_button(b, acts[i].icon, name, visible && !busy) && in_list) {
+            if (i == 0) plat_reveal(d->pdf);
+            else if (i == 1) build_again(d);
+            else if (i == 2) plat_open(d->outline);
+            else start_choosing(d);
+        }
+        if (ui_hover(b) && in_list) ui_tooltip(acts[i].tip);
+    }
+
+    float x = it.x + 54, w = right - 8 - x;
+    char line[256], made[32], names[1200] = "";
+    time_t t = (time_t)d->made;
+    strftime(made, sizeof(made), "%d %b %Y", localtime(&t));
+    ui_text_in(F.bold, d->name, (Rectangle){ x, it.y + 9, w, 22 }, 0, T.text);
+    if (busy) snprintf(line, sizeof(line), "%s", run->label);
+    else snprintf(line, sizeof(line), "%d lecture%s  -  %d chapter%s  -  %s", d->nlectures, d->nlectures == 1 ? "" : "s", d->nchapters,
+                  d->nchapters == 1 ? "" : "s", made);
+    ui_text_in(F.small, line, (Rectangle){ x, it.y + 31, w, 18 }, 0, busy ? T.accent_hi : T.muted);
+    for (int i = 0; i < d->nlectures && strlen(names) + 320 < sizeof(names); i++) {
+        size_t n = strlen(names);
+        snprintf(names + n, sizeof(names) - n, "%s%s", i ? ",  " : "", d->lectures[i]);
+    }
+    ui_text_in(F.small, names, (Rectangle){ x, it.y + 49, w, 18 }, 0, T.faint);
+
+    if (on_button) {   // the row must not take the press from its buttons
+        if (visible) ui_register("item", d->name, NULL, it, true);
+        return;
+    }
+    if (hover) {
+        ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+        ui_tooltip("Open");
+    }
+    if (ui_clicked(it, visible ? d->name : NULL) && in_list) app_open(d->pdf, -1, -1, true);
+}
+
+static void draw_documents(Rectangle r, float top) {
+    const float pad = 28, row_h = 76;
+    Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    const RunVideo *run = doc_being_made();
+    bool fresh = run != NULL;   // a new one is on its way
+    for (int i = 0; run && i < ndocs; i++) fresh &= strcmp(docs[i].name, run->base) != 0;
+    if (!ndocs && !fresh) {
+        ui_text_in(F.bold, "No documents yet", (Rectangle){ list.x, list.y + 30, list.width, 24 }, 1, T.text);
+        ui_text_in(F.ui, "Choose some lectures, or all of them, and make one PDF with chapters by topic", (Rectangle){ list.x + 20, list.y + 56, list.width - 40, 22 }, 1, T.muted);
+        if (CO.nrecs && ui_button((Rectangle){ list.x + list.width / 2 - 85, list.y + 92, 170, 34 }, "Choose lectures", BTN_PRIMARY, ICON_NONE)) start_choosing(NULL);
+        return;
+    }
+    float y = list.y + 8 - scroll_area(list, &docs_scroll, (ndocs + fresh) * (row_h + 6) + 28);
+    ui_clip(list);
+    if (fresh) {
+        Rectangle it = { list.x + pad - 8, y, list.width - 2 * pad + 16, row_h };
+        ui_rounded(it, 0.15f, T.surface);
+        ui_spinner((Vector2){ it.x + 26, it.y + it.height / 2 }, 8, T.accent);
+        ui_text_in(F.bold, run->base, (Rectangle){ it.x + 54, it.y + 16, it.width - 70, 22 }, 0, T.text);
+        ui_text_in(F.small, run->label, (Rectangle){ it.x + 54, it.y + 39, it.width - 70, 18 }, 0, T.accent_hi);
+        if (ui_clicked(it, "Document being made") && ui_hover(list)) A.view = VIEW_NEW;
+        y += row_h + 6;
+    }
+    for (int i = 0; i < ndocs; i++, y += row_h + 6) {
+        Rectangle it = { list.x + pad - 8, y, list.width - 2 * pad + 16, row_h };
+        if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
+        document_row(it, &docs[i], it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1, ui_hover(list));
+    }
+    ui_unclip();
+}
+
+void courses_show_materials(void) {
+    if (CO.open < 0) return;
+    app_open_course(CO.open);
+    course_tab = 1;
+    choosing = false;
+}
+
+// "Stop all (5)", while several downloads of the course are under way. Returns the width it takes.
+static float stop_all(float right, float top) {
+    const char *course = CO.courses[CO.open].name;
+    int busy = courses_busy(course);
+    if (busy < 2) return 0;
+    char label[48];
+    snprintf(label, sizeof(label), "Stop all (%d)", busy);
+    float w = ui_measure(F.ui, label).x + 48;
+    Rectangle b = { right - w, top, w, 32 };
+    if (ui_button(b, label, BTN_SECONDARY, ICON_X)) {
+        courses_stop_all(course);
+        A.start_waiting = false;
+        toast(false, "Downloads stopped", NULL);
+    }
+    if (ui_hover(b)) ui_tooltip("Stop every download of this course. What is complete stays");
+    return w + 8;
+}
+
+// "Recordings 37 | Materials 14 | Documents 2"
 static float course_tabs(Rectangle r, float top) {
     float pad = 28, x = r.x + pad;
-    const char *names[2] = { "Recordings", "Materials" };
-    int counts[2] = { CO.nrecs, CO.nmaterials };
-    bool busy[2] = { CO.course_loading && CO.materials_loading == false && CO.nsources > 0, CO.materials_loading };
-    for (int i = 0; i < 2; i++) {
+    read_docs();
+    const char *names[3] = { "Recordings", "Materials", "Documents" };
+    int counts[3] = { CO.nrecs, CO.nmaterials, ndocs };
+    bool busy[3] = { CO.course_loading && CO.materials_loading == false && CO.nsources > 0, CO.materials_loading, doc_being_made() != NULL };
+    bool narrow = r.width < 520;   // beside another tab
+    for (int i = 0; i < 3; i++) {
         char label[64];
-        snprintf(label, sizeof(label), "%s  %d", names[i], counts[i]);
+        snprintf(label, sizeof(label), narrow ? "%s" : "%s  %d", names[i], counts[i]);
         float w = ui_measure(F.bold, label).x + 28 + (busy[i] ? 18 : 0);
         Rectangle t = { x, top, w, 32 };
         bool on = course_tab == i, hover = ui_hover(t);
@@ -614,7 +1014,10 @@ static float course_tabs(Rectangle r, float top) {
         ui_text_in(F.bold, label, (Rectangle){ t.x + 14, t.y, w - 28, t.height }, 0, on ? T.accent_hi : T.muted);
         if (busy[i]) ui_spinner((Vector2){ t.x + w - 18, t.y + 16 }, 5, T.accent);
         if (hover) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
-        if (ui_clicked(t, names[i])) course_tab = i;
+        if (ui_clicked(t, names[i])) {
+            course_tab = i;
+            if (i) choosing = false;
+        }
         x += w + 8;
     }
     if (course_tab == 1 && CO.nmaterials > 0) {   // right side: the course's folder
@@ -627,15 +1030,20 @@ static float course_tabs(Rectangle r, float top) {
         if (ui_icon_button((Rectangle){ rx - 30, top + 1, 30, 30 }, ICON_FOLDER, "Show the course folder in Finder", DirectoryExists(dir)))
             plat_reveal(dir);
         rx -= 40;
-        char label[48];
-        snprintf(label, sizeof(label), missing ? "Download all (%d)" : "All downloaded", missing);
-        float w = ui_measure(F.ui, label).x + 48;
-        if (ui_button((Rectangle){ rx - w, top, w, 32 }, label, BTN_SECONDARY, ICON_DOWNLOAD) && missing) courses_download_all();
-        rx -= w + 10;
+        rx -= stop_all(rx, top);
+        float w;
+        if (missing || !courses_busy(CO.courses[CO.open].name)) {   // else they are on their way
+            char label[48];
+            snprintf(label, sizeof(label), missing ? "Download all (%d)" : "All downloaded", missing);
+            w = ui_measure(F.ui, label).x + 48;
+            if (ui_button((Rectangle){ rx - w, top, w, 32 }, label, BTN_SECONDARY, ICON_DOWNLOAD) && missing) courses_download_all();
+            rx -= w + 10;
+        }
         int pdfs = 0;
-        for (int i = 0; i < CO.nmaterials; i++) pdfs += is_pdf(&CO.materials[i]);
+        for (int i = 0; i < CO.nmaterials; i++) pdfs += courses_is_slides(&CO.materials[i]);
         if (pdfs) {
-            const char *use = "Use as slides";
+            char use[48];
+            snprintf(use, sizeof(use), "Use as slides (%d)", pdfs);
             w = ui_measure(F.ui, use).x + 48;
             Rectangle b = { rx - w, top, w, 32 };
             if (ui_button(b, use, BTN_SECONDARY, ICON_SLIDES)) {
@@ -644,16 +1052,24 @@ static float course_tabs(Rectangle r, float top) {
                 courses_fetch_slides();
                 use_course_for_transcription(slides);
             }
-            if (ui_hover(b)) ui_tooltip(CFG.stream_documents ? "Fetch the course's PDFs for a new transcription (on demand: not kept)"
-                                                             : "Download the course's PDFs and make the course folder the slides folder of a new transcription");
+            if (ui_hover(b)) ui_tooltip(CFG.stream_documents ? "Fetch the PDFs marked as slides for a new transcription (on demand: not kept)"
+                                                             : "Download the PDFs marked as slides and use them in a new transcription");
         }
     }
     int queued = !strcmp(A.course, CO.courses[CO.open].name) ? A.nvideos : 0;
-    if (course_tab == 0 && queued) {   // recordings handed to the form wait there
+    float right = r.x + r.width - pad;
+    if (course_tab == 0 && !choosing) right -= stop_all(right, top);
+    if (course_tab == 0 && queued && !choosing && right - x > 170) {   // recordings handed to the form wait there
         char label[64];
         snprintf(label, sizeof(label), "Go to transcription (%d)", queued);
         float w = ui_measure(F.ui, label).x + 48;
-        if (ui_button((Rectangle){ r.x + r.width - pad - w, top, w, 32 }, label, BTN_PRIMARY, ICON_SPARK)) A.view = VIEW_NEW;
+        if (ui_button((Rectangle){ right - w, top, w, 32 }, label, BTN_PRIMARY, ICON_SPARK)) A.view = VIEW_NEW;
+        right -= w + 8;
+    }
+    if (course_tab == 0 && CO.nrecs && !choosing && right - x > 84) {
+        Rectangle b = { right - 84, top, 84, 32 };
+        if (ui_button(b, "Select", BTN_SECONDARY, ICON_NONE)) start_choosing(NULL);
+        if (ui_hover(b)) ui_tooltip("Choose several lectures: to transcribe them together, or make one document of them");
     }
     return top + 46;
 }
@@ -661,8 +1077,10 @@ static float course_tabs(Rectangle r, float top) {
 static void draw_course(Rectangle r, float top) {
     float pad = 28;
     if (scrolled_course != CO.open) {
-        course_scroll = files_scroll = 0;
+        course_scroll = files_scroll = docs_scroll = 0;
         scrolled_course = CO.open;
+        choosing = false;
+        nchosen = 0;
     }
     top = course_tabs(r, top);
     if (course_tab == 1) {
@@ -672,6 +1090,11 @@ static void draw_course(Rectangle r, float top) {
             top += 14;
         }
         draw_materials(r, top);
+        return;
+    }
+    if (course_tab == 2) {
+        menu_key[0] = del_key[0] = '\0';
+        draw_documents(r, top);
         return;
     }
     if (CO.course_error[0]) {
@@ -684,6 +1107,10 @@ static void draw_course(Rectangle r, float top) {
         top += 46;
     }
     Rectangle list = { r.x, top, r.width, r.y + r.height - top };
+    if (choosing) {
+        list.height -= 54;
+        if (inp_key_pressed(KEY_ESCAPE) && !ui_focused_label()[0]) choosing = false;
+    }
     menu_seen = del_seen = false;
     const float row_h = 58, head_h = 44;
     float content = CO.nsources * head_h + CO.nrecs * (row_h + 4) + 20;
@@ -695,7 +1122,7 @@ static void draw_course(Rectangle r, float top) {
             ui_text_in(F.ui, "This course page links no recordings", (Rectangle){ list.x, list.y + 20, list.width, 24 }, 1, T.muted);
         return;
     }
-    BeginScissorMode((int)list.x, (int)list.y, (int)list.width, (int)list.height);
+    ui_clip(list);
     for (int s = 0; s < CO.nsources; s++) {
         Source *src = &CO.sources[s];
         int n = 0;
@@ -711,6 +1138,22 @@ static void draw_course(Rectangle r, float top) {
             } else if (src->failed) snprintf(count, sizeof(count), "%d recordings, could not update", n);
             ui_text(F.small, count, list.x + pad + tw + (src->loading ? 32 : 12), y + 18, src->failed ? T.danger : T.faint);
         }
+        if (choosing && n && y + 8 >= list.y && y + head_h <= list.y + list.height) {   // all of this archive
+            int on = 0, can = 0;
+            for (int i = 0; i < CO.nrecs; i++) {
+                if (CO.recs[i].source != s) continue;
+                on += chosen_at(&CO.recs[i]) >= 0;
+                can += can_choose(&CO.recs[i]);
+            }
+            bool every = on && on == can;
+            char all[320];
+            snprintf(all, sizeof(all), "%s: %s", every ? "Select none" : "Select all", src->title);
+            Rectangle b = { list.x + list.width - pad - 90, y + 10, 90, 26 };
+            ui_text_in(F.small, every ? "Select none" : "Select all", b, 2, ui_hover(b) ? T.text : T.accent_hi);
+            if (ui_hover(b)) ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
+            if (ui_clicked(b, all))
+                for (int i = 0; i < CO.nrecs; i++) if (CO.recs[i].source == s && (every || can_choose(&CO.recs[i]))) choose(&CO.recs[i], !every);
+        }
         y += head_h;
         for (int i = 0; i < CO.nrecs; i++) {
             Recording *rec = &CO.recs[i];
@@ -720,6 +1163,10 @@ static void draw_course(Rectangle r, float top) {
             if (it.y + it.height < list.y || it.y > list.y + list.height) continue;
             bool hover = ui_hover(it) && ui_hover(list);
             bool visible = it.y >= list.y - 1 && it.y + it.height <= list.y + list.height + 1;
+            if (choosing) {
+                choosing_row(it, rec, hover, visible);
+                continue;
+            }
             bool on_button = recording_row(it, rec, hover, visible);
             if (hover && !on_button) {
                 ui_set_cursor(MOUSE_CURSOR_POINTING_HAND);
@@ -737,7 +1184,8 @@ static void draw_course(Rectangle r, float top) {
             }
         }
     }
-    EndScissorMode();
+    ui_unclip();
+    if (choosing) choosing_bar((Rectangle){ r.x, r.y + r.height - 54, r.width, 54 });
     draw_notes_menu(r);   // over the rows, and drawn last so that it owns its clicks
     draw_delete_confirm(r);
 }

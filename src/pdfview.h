@@ -42,6 +42,8 @@ typedef struct {
     float y, x;
 } PdfPlace;
 PdfPlace pdf_place(const PdfDoc *d);
+bool pdf_outdated(PdfDoc *d);      // its file has been replaced or written again since it was read
+PdfDoc *pdf_reload(PdfDoc *d);     // the document as it is now, at the same place, closing d; NULL (d stays) if it cannot be read
 void pdf_set_place(PdfDoc *d, PdfPlace place);   // applied on the next pdf_view call
 
 void pdf_goto_page(PdfDoc *d, int page); // applied on the next pdf_view call
@@ -50,7 +52,7 @@ void pdf_zoom_by(PdfDoc *d, float factor);
 void pdf_set_zoom(PdfDoc *d, float zoom);   // 1.0 = 100%; disables fit width
 void pdf_fit_width(PdfDoc *d);
 
-PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input_enabled);
+PdfViewResult pdf_view(PdfDoc *d, Rectangle area, float dpi, bool input_enabled, bool keys);   // keys: the keyboard too
 
 // Links on the pages visible in the last pdf_view call, with their screen rectangles
 typedef struct {

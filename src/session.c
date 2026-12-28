@@ -1,13 +1,16 @@
 // session.c - Saving and reopening what was open (see session.h)
 //
-// One item a line, fields separated by tabs, the free text (a path, a title) last:
+// One item a line, fields separated by tabs, the free text (a path, a title) last. shown: 1 the active tab,
+// 2 beside it on the right, 3 on the left, 0 neither:
 //   window  x y w h
 //   view    VIEW_*
 //   pdf     shown fit zoom page y x path          y, x: points into the page
 //   video   shown time zoomed x y w h path        x y w h: the zoomed region
 //   stream  shown time zoomed x y w h path title  a recording on Webex
 //   course  shown id name
-//   back    scroll time path                      oldest first
+//   space   id name                               the tabs after it are those of this course
+//   in      id                                    the group of tabs shown
+//   went    space scroll time path                Back's history, oldest first ("back" without the space, before 1.1)
 //   form    path                                  a video of the form
 #include "session.h"
 #include "app.h"
@@ -56,39 +59,48 @@ static char *describe(void) {
     Vector2 p = GetWindowPosition();
     add(&t, "window\t%d\t%d\t%d\t%d\n", (int)p.x, (int)p.y, GetScreenWidth(), GetScreenHeight());
     add(&t, "view\t%d\n", A.view);
-    for (int i = 0; i < A.ntabs; i++) {
-        const Tab *tab = &A.tabs[i];
-        const char *path = app_tab_path(tab), *title = app_tab_title(tab);
-        const Rectangle *z = &tab->zoom;
-        int shown = i == A.active;
-        if (tab->kind == TAB_COURSE) {
-            if (plain(title)) add(&t, "course\t%d\t%d\t%s\n", shown, tab->course->id, title);
-        } else if (!plain(path)) {
-            continue;
-        } else if (tab->kind == TAB_PDF) {
-            PdfPlace at = pdf_place(tab->pdf);
-            add(&t, "pdf\t%d\t%d\t%.4f\t%d\t%.1f\t%.1f\t%s\n", shown, at.fit, at.zoom, at.page, at.y, at.x, path);
-        } else {
-            double time;
-            bool zoomed = tab->zoom_on;
-            if (tab->kind == TAB_VIDEO) {
-                time = video_time(tab->video);
-                if (video_duration(tab->video) > 0 && time > video_duration(tab->video) - 1) time = 0;   // it ended
-            } else {   // not open yet (or it could not be)
-                time = tab->pending->resume_at >= 0 ? tab->pending->resume_at : courses_position(path, NULL);
-                z = &tab->pending->zoom;
-                zoomed = tab->pending->zoom_on;
+    for (int k = 0; k < A.nspaces; k++) {
+        const Space *g = &A.spaces[k];
+        const Tab *tabs = k == A.space ? A.tabs : g->tabs;
+        int active = k == A.space ? A.active : g->active;
+        bool left = k == A.space ? A.beside_left : g->beside_left;
+        if (k && app_space_tabs(k)) add(&t, "space\t%d\t%s\n", g->id, plain(g->name) ? g->name : "Course");
+        for (int i = 0; i < app_space_tabs(k); i++) {
+            const Tab *tab = &tabs[i];
+            const char *path = app_tab_path(tab), *title = app_tab_title(tab);
+            const Rectangle *z = &tab->zoom;
+            int shown = i == active ? 1 : !tab->beside ? 0 : left ? 3 : 2;
+            if (tab->kind == TAB_COURSE) {
+                if (plain(title)) add(&t, "course\t%d\t%d\t%s\n", shown, tab->course->id, title);
+            } else if (!plain(path)) {
+                continue;
+            } else if (tab->kind == TAB_PDF) {
+                PdfPlace at = pdf_place(tab->pdf);
+                add(&t, "pdf\t%d\t%d\t%.4f\t%d\t%.1f\t%.1f\t%s\n", shown, at.fit, at.zoom, at.page, at.y, at.x, path);
+            } else {
+                double time;
+                bool zoomed = tab->zoom_on;
+                if (tab->kind == TAB_VIDEO) {
+                    time = video_time(tab->video);
+                    if (video_duration(tab->video) > 0 && time > video_duration(tab->video) - 1) time = 0;   // it ended
+                } else {   // not open yet (or it could not be)
+                    time = tab->pending->resume_at >= 0 ? tab->pending->resume_at : courses_position(path, NULL);
+                    z = &tab->pending->zoom;
+                    zoomed = tab->pending->zoom_on;
+                }
+                bool stream = courses_is_stream(path);
+                if (!stream && tab->kind != TAB_VIDEO) continue;
+                add(&t, "%s\t%d\t%.0f\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%s%s%s\n", stream ? "stream" : "video", shown, floor(time), zoomed,
+                    z->x, z->y, z->width, z->height, path, stream ? "\t" : "", stream && plain(title) ? title : "");
             }
-            bool stream = courses_is_stream(path);
-            if (!stream && tab->kind != TAB_VIDEO) continue;
-            add(&t, "%s\t%d\t%.0f\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%s%s%s\n", stream ? "stream" : "video", shown, floor(time), zoomed,
-                z->x, z->y, z->width, z->height, path, stream ? "\t" : "", stream && plain(title) ? title : "");
         }
     }
+    add(&t, "in\t%d\n", A.spaces[A.space].id);
     for (int i = 0; i < A.nhist; i++)
-        if (plain(A.hist[i].path)) add(&t, "back\t%.1f\t%.1f\t%s\n", A.hist[i].scroll, A.hist[i].time, A.hist[i].path);
+        if (plain(A.hist[i].path)) add(&t, "went\t%d\t%.1f\t%.1f\t%s\n", A.hist[i].space, A.hist[i].scroll, A.hist[i].time, A.hist[i].path);
     for (int i = 0; i < A.nvideos; i++)
         if (plain(A.videos[i])) add(&t, "form\t%s\n", A.videos[i]);
+    if (A.opt_document && plain(A.doc_name)) add(&t, "document\t%s\n", A.doc_name);
     return t.s;
 }
 
@@ -196,6 +208,15 @@ static bool restore_tab(char **f, int n, Tab *t) {
     return false;
 }
 
+static int shown, beside;
+static bool left;
+
+static void group_restored(void) {   // its tabs are all there
+    A.active = shown >= 0 ? shown : A.ntabs ? A.ntabs - 1 : 0;
+    if (shown >= 0 && beside >= 0) app_open_beside(beside, left);
+    shown = beside = -1;
+}
+
 void session_restore(void) {
     started = true;
     char path[PATH_LEN], last[PATH_LEN + 8], line[2 * PATH_LEN];
@@ -205,7 +226,8 @@ void session_restore(void) {
     if (rename(path, last) != 0) return;
     FILE *in = fopen(last, "r");
     if (!in) return;
-    int shown = -1, view = -1;
+    int view = -1, in_id = 0;
+    shown = beside = -1;
     while (fgets(line, sizeof(line), in)) {
         char *f[MAX_FIELDS];
         int n = fields(line, f);
@@ -216,17 +238,44 @@ void session_restore(void) {
             h->scroll = (float)atof(f[1]);
             h->time = atof(f[2]);
             snprintf(h->path, sizeof(h->path), "%s", f[3]);
+        } else if (!strcmp(f[0], "went") && n == 5 && A.nhist < MAX_HIST) {
+            HistEntry *h = &A.hist[A.nhist++];
+            h->space = atoi(f[1]);
+            h->scroll = (float)atof(f[2]);
+            h->time = atof(f[3]);
+            snprintf(h->path, sizeof(h->path), "%s", f[4]);
+        } else if (!strcmp(f[0], "space") && n == 3 && atoi(f[1]) > 0) {
+            int k = app_make_space(atoi(f[1]), f[2]);
+            group_restored();
+            app_swap_space(k < 0 ? 0 : k);
+        } else if (!strcmp(f[0], "in") && n == 2) {
+            in_id = atoi(f[1]);
         } else if (!strcmp(f[0], "form") && n == 2) {
             if (FileExists(f[1])) app_add_video(f[1]);
+        } else if (!strcmp(f[0], "document") && n == 2) {
+            A.opt_document = true;
+            snprintf(A.doc_name, sizeof(A.doc_name), "%s", f[1]);
         } else if (n > 2 && A.ntabs < MAX_TABS) {
             Tab t;
             if (!restore_tab(f, n, &t)) continue;
-            if (atoi(f[1])) shown = A.ntabs;
+            if (t.kind == TAB_COURSE && !A.space) {   // from before 1.1, when courses were among the other tabs
+                int k = app_make_space(t.course->id, t.course->name);
+                if (k > 0) {
+                    if (atoi(f[1]) == 1) in_id = t.course->id;
+                    A.spaces[k].tabs[0] = t;
+                    A.spaces[k].ntabs = 1;
+                    continue;
+                }
+            }
+            if (atoi(f[1]) == 1) shown = A.ntabs;
+            else if (atoi(f[1])) beside = A.ntabs, left = atoi(f[1]) == 3;
             A.tabs[A.ntabs++] = t;
         }
     }
     fclose(in);
-    A.active = shown >= 0 ? shown : A.ntabs ? A.ntabs - 1 : 0;
+    group_restored();
+    app_swap_space(0);
+    for (int k = 1; k < A.nspaces; k++) if (A.spaces[k].id == in_id) app_swap_space(k);
     if (view >= VIEW_LIBRARY && view <= VIEW_SETTINGS) A.view = view;
     session_save();
 }

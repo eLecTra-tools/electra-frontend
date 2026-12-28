@@ -84,6 +84,15 @@ static void test_config(void) {
     fclose(f);
     CHECK(strstr(text, "# made by llm_config.py\n") && strstr(text, "OTHER=kept\n"));   // the rest is left alone
     CHECK(strstr(text, "LLM_CLI=claude\n") && !strstr(text, "gemini"));
+    CHECK(!strstr(text, "LLM_MODEL") && !strstr(text, "LLM_EFFORT"));   // not chosen: not written
+    snprintf(d.llm_model, sizeof(d.llm_model), "sonnet");
+    snprintf(d.llm_effort, sizeof(d.llm_effort), "low");
+    config_use_preset(&d, "claude");   // the same tool: kept
+    CHECK(config_save(&d, path, err, sizeof(err)) && config_load(&c, path));
+    CHECK(!strcmp(c.llm_model, "sonnet") && !strcmp(c.llm_effort, "low"));
+    config_use_preset(&c, "agy");      // another one: its own
+    CHECK(config_save(&c, path, err, sizeof(err)) && config_load(&d, path));
+    CHECK(!strcmp(d.llm_cli, "agy") && !d.llm_model[0] && !d.llm_effort[0]);
     remove(path);
     CHECK(!config_load(&d, path) && d.stream_recordings && !d.stream_documents && !d.llm_cli[0]);   // defaults
 }
