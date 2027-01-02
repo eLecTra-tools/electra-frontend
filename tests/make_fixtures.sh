@@ -149,6 +149,23 @@ printf '%s\n' $'F\tMaterials\tSlides\tA - Types.pdf\tA - Types.pdf\tfake://file/
     $'F\tMaterials\tSlides\tC - Monads.pdf\tC - Monads.pdf\tfake://file/slides.pdf' > materials-103.tsv
 cp ../slides.pdf slides.pdf
 printf 'Lezioni: lunedi e giovedi\n' > schedule.txt
+# another course with a file of the same name, and no recordings
+printf '' > sources-105.tsv
+printf '%s\n' $'F\tMateriali\tSlide\t00 - Intro.pdf\t00 - Intro.pdf\tfake://file/notes-of-105.pdf' > materials-105.tsv
+# notes whose files are not on this Mac
+cat > gone.tex <<'TEX'
+\documentclass[11pt]{article}
+\usepackage[colorlinks=true]{hyperref}
+\hypersetup{extension=}
+\begin{document}
+\section{Gone}
+\noindent\href{file:///gone/Artificial Neural Networks and Deep Learning/Lecture Slides/00 - Intro.pdf#page=2}{\textbf{[Slide two]}}\par
+\noindent\href{file:///gone/player.html?v=file:///gone/Artificial Neural Networks and Deep Learning/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4&t=00:12}{\textbf{[Video twelve]}}\par
+\noindent\href{file:///gone/Teo Matteucci's Personal Room-20261119 1407-1.mp4#t=00:20}{\textbf{[Video twenty]}}\par
+\noindent\href{file:///gone/Nowhere.pdf#page=1}{\textbf{[Unknown]}}\par
+\end{document}
+TEX
+pdflatex -interaction=nonstopmode -halt-on-error gone.tex >/dev/null
 # notes of a recording transcribed from its stream, with documents on demand: the badges link to
 # Webex (the playing page, at a time) and to WeBeep (at a page); both open in eLecTra
 W=https://politecnicomilano.webex.com/recordingservice/sites/politecnicomilano/recording/0123abcd/playback

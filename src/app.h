@@ -39,7 +39,7 @@ typedef struct {
     int id;                  // the WeBeep course id
     char path[32];           // "course:<id>": what tabs and the history know it by
     char name[256];
-    bool quiet;              // reopened with the last session: read again without opening the sign-in window
+    bool quiet;              // reopened with the last session: read again, asking for a sign-in only if it is needed
 } CourseTab;
 typedef struct {
     int kind;

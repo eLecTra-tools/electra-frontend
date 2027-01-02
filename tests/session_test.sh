@@ -115,14 +115,11 @@ E
 again="$(awk -F'\t' '$1 == "pdf" && $2 == 1 { print $6 }' "$T/config/eLecTra/session")"
 awk -v a="$scroll" -v b="$again" 'BEGIN { exit !(a - b < 1.5 && b - a < 1.5 && a > 10) }' || { echo "FAIL the page moved: $scroll, then $again" >&2; exit 1; }
 
-# the Webex session is over: at the start no window asks for a sign-in, the tab says so
+# the Webex session is over: the recording in front asks for a sign-in by itself
 sed -i '' 's/^\(pdf	\)1/\10/; s/^\(stream	\)0/\11/' "$T/config/eLecTra/session"
 echo WINDOW > "$T/polimi/stream-rec1.tsv"
 app third <<'E'
 expect active.kind == loading
-wait-until active.error ~ "Sign in" 5
-expect courses.signing_in == false
-click "button:Try again"
 wait-until courses.signing_in == true 5
 close
 tab lecture

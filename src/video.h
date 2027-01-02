@@ -9,7 +9,7 @@
 typedef struct Video Video;
 
 // One shared audio stream; only the most recently played video is audible
-void video_audio_init(void);
+void video_audio_init(bool muted);   // muted: played as usual, but not heard
 void video_audio_shutdown(void);
 
 Video *video_open(const char *path, char *err, int errlen);

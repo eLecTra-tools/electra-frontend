@@ -510,7 +510,14 @@ static double fake_at;
 static char *fake_result;
 static char fake_file[2100];     // the answer to a request that may sign in, while its pretended window is open
 static WebState fake_state;
-static char fake_url[2100];
+static char fake_url[2100], fake_arg[64];
+
+// "<file>.once": the next request for it meets a sign-in page, those after it do not
+static bool fake_once(const char *file) {
+    char once[2200];
+    snprintf(once, sizeof(once), "%s.once", file);
+    return remove(once) == 0;
+}
 
 static void fake_answer(int kind, const char *url, const char *arg) {
     char file[2100], name[256] = "";
@@ -522,7 +529,7 @@ static void fake_answer(int kind, const char *url, const char *arg) {
     else snprintf(name, sizeof(name), "stream-%s.tsv", last ? last + 1 : "");
     snprintf(file, sizeof(file), "%s/%s", fake_dir, name);
     fake_file[0] = '\0';
-    char *text = read_file(file);
+    char *text = fake_once(file) ? strdup("SIGN-IN") : read_file(file);
     fake_at = now_s() + 0.3;
     if (!text) {
         fake_state = WEB_FAILED;
@@ -569,6 +576,7 @@ static bool task_start(int kind, const char *url, const char *want, const char *
     task_sign_in = may_sign_in;
     if (fake_dir) {
         snprintf(fake_url, sizeof(fake_url), "%s", url ? url : "");
+        snprintf(fake_arg, sizeof(fake_arg), "%s", arg ? arg : "");
         fake_answer(kind, url, arg);
         return true;
     }
@@ -585,7 +593,7 @@ static WebState task_poll(char **result) {
             char *text = read_file(fake_file);
             bool open = !text || !strncmp(text, "WINDOW", 6);
             free(text);
-            if (!open) fake_answer(task, fake_url, NULL);
+            if (!open) fake_answer(task, fake_url, fake_arg);
             return WEB_BUSY;
         }
         *result = fake_result;
@@ -667,7 +675,10 @@ enum { OP_NONE, OP_COURSES, OP_COURSE, OP_PLAY, OP_STREAM };
 
 typedef struct {
     int kind;
-    bool may_sign_in;
+    bool may_sign_in;        // a sign-in page opens the window
+    bool retried;            // it stopped at a sign-in page and was asked again
+    bool exact;              // OP_PLAY: from `seconds` on, not from where it was left
+    bool never_ask;          // not even then does the window open (nobody is looking at what it is for)
     int source;              // OP_COURSE: the source being listed; OP_PLAY: the source relisted first
     bool listed_sources;     // OP_COURSE: the course page was read
     bool listed_materials;   // OP_COURSE: its files and links too
@@ -691,6 +702,7 @@ static int nfetches;
 static void queue_video(const Op *f, const char *url, const char *webex_page);
 
 static Op op, pending;
+static bool declined;   // the user closed the sign-in window: only what they do opens it again
 static char message[512];
 
 static void say(const char *fmt, const char *arg) {
@@ -727,6 +739,7 @@ static void op_start(Op o) {
         CO.course_loading = CO.materials_loading = false;
         for (int i = 0; i < CO.nsources; i++) CO.sources[i].loading = false;
     }
+    if (o.may_sign_in) declined = false;
     if ((op.kind == OP_PLAY && !op.fetch) || (op.kind == OP_STREAM && !op.replace)) CO.opening[0] = '\0';
     if (op.kind == OP_PLAY && op.fetch && nfetches < MAX_FETCHES) {   // interrupted: it goes first again
         memmove(&fetches[1], &fetches[0], sizeof(Op) * nfetches++);
@@ -985,7 +998,7 @@ static void got_stream(char *text) {
         StreamEntry *old = find_stream(op.key, NULL);
         remember_stream(op.key, path, info.title, old && old->no_download);
         double dur = 0, t = courses_position(path, &dur);
-        info.seconds = t > 5 && (dur <= 0 || t < dur - 15) ? t : 0;   // finished ones start again
+        info.seconds = op.exact ? op.seconds : t > 5 && (dur <= 0 || t < dur - 15) ? t : 0;   // finished ones start again
     } else {
         StreamEntry *e = find_stream(NULL, path);
         COPY(info.title, e ? e->title : name);
@@ -999,9 +1012,24 @@ static void got_stream(char *text) {
 }
 
 static void got_result(int kind, WebState st, char *res) {
-    bool ok = st == WEB_DONE;
-    if (st == WEB_SIGN_IN) {
+    bool ok = st == WEB_DONE, closed = st == WEB_FAILED && res && !strcmp(res, WEB_CANCELLED);
+    // Stopped at a sign-in page. Often the session is good and the university was only passing it on:
+    // the same again goes through. If not, the window opens
+    if (st == WEB_SIGN_IN && !op.may_sign_in) {
+        if (!op.retried) {
+            op.retried = true;
+            op_step();
+            return;
+        }
+        if (!declined && !op.never_ask) {
+            op.may_sign_in = true;
+            op_step();
+            return;
+        }
+    }
+    if (st == WEB_SIGN_IN || closed) {
         CO.need_sign_in = true;
+        if (closed) declined = true;
         if (op.kind == OP_COURSES) CO.loading = false;
         if (op.kind == OP_COURSE) {
             CO.course_loading = CO.materials_loading = false;
@@ -1010,11 +1038,12 @@ static void got_result(int kind, WebState st, char *res) {
         if (op.kind == OP_PLAY || op.kind == OP_STREAM) {
             stop_opening();
             if (!op.replace) say("%s", op.fetch ? "Sign in to transcribe recordings" : "Sign in to play recordings");
+            if (op.fetch) nfetches = 0;   // the others would ask again, one after the other
         }
         op_end();
         return;
     }
-    if (ok) CO.need_sign_in = false;
+    if (ok) CO.need_sign_in = declined = op.retried = false;
     switch (kind) {
     case T_COURSES:
         CO.loading = false;
@@ -1096,7 +1125,7 @@ static void got_result(int kind, WebState st, char *res) {
             op.from_cache = false;
             op_step();
         } else {
-            if (op.replace) CO.need_sign_in = res && !strcmp(res, WEB_CANCELLED);
+            if (op.replace) CO.need_sign_in = false;
             else say("Webex: %s", res && res[0] ? res : "no answer");
             stop_opening();
             op_end();
@@ -1118,7 +1147,9 @@ typedef struct {
     int then;
     char course[256];
     int page;                // THEN_OPEN of a PDF: the page to show, -1 none
+    double seconds;          // ...of a video: where it starts, -1 none
     bool audio;              // the sound of a stream into a WAV, not a download
+    bool signed_in;          // it met a sign-in page and was tried again after signing in
     bool slides;             // a PDF fetched only because a recording is to be transcribed
     AudioJob *job;
     char link[1024];         // audio: the Webex page the notes link to (written next to the WAV)
@@ -1126,11 +1157,13 @@ typedef struct {
 
 #define DONE_WAITING -3
 #define AUDIO_RUNNING -4
+#define NEEDS_SIGN_IN -5     // until the user is signed in to WeBeep again
 
 static Download downloads[MAX_DOWNLOADS];
 static int ndownloads;
 static char ready_path[2048], ready_course[256];
 static int ready_then, ready_page = -1;
+static double ready_seconds = -1;
 
 static void safe_name(const char *in, char *out, int outlen) {   // one path component
     snprintf(out, outlen, "%s", in);
@@ -1238,6 +1271,7 @@ static Download *queue_to(const char *path, const char *url, int then, const cha
     d->progress = -1;
     d->then = then;
     d->page = -1;
+    d->seconds = -1;
     return d;
 }
 
@@ -1459,7 +1493,7 @@ void courses_fetch_slides(void) {
     if (CO.nmaterials) write_ignore(root);
 }
 
-void courses_open_document(const char *url, int page) {
+void courses_open_document(const char *url, int page, double seconds) {
     char t[2048], name[300], path[2400];
     courses_temp_dir(t, sizeof(t));
     const char *last = strrchr(url, '/');
@@ -1481,17 +1515,19 @@ void courses_open_document(const char *url, int page) {
     safe_name(decoded, name, sizeof(name));
     unsigned h = 5381;   // files of different courses may share a name
     for (const char *p = url; *p && *p != '#'; p++) h = h * 33 + (unsigned char)*p;
-    snprintf(path, sizeof(path), "%s/documents/%08x %s", t, h, name);
+    snprintf(path, sizeof(path), "%s/documents/%08x/%s", t, h, name);
     if (file_exists(path)) {
         if (ready_path[0]) return;
         COPY(ready_path, path);
         ready_then = THEN_OPEN;
         ready_page = page;
+        ready_seconds = seconds;
         ready_course[0] = '\0';
         return;
     }
     Download *d = queue_to(path, url, THEN_OPEN, "");
     if (d) d->page = page;
+    if (d) d->seconds = seconds;
 }
 
 void courses_forget_temp(const char *path) {
@@ -1753,9 +1789,8 @@ int courses_notes_of(const Recording *r, char (*out)[2048], int max) {
     return n;
 }
 
-void courses_recording_path(const Recording *r, char *out, int outlen) {
-    char dir[2048], name[400], file[400];
-    courses_course_dir(dir, sizeof(dir));
+static void recording_path_in(const char *dir, const Recording *r, char *out, int outlen) {
+    char name[400], file[400];
     int day, mon, year;
     if (sscanf(r->date, "%d/%d/%d", &day, &mon, &year) == 3)
         snprintf(name, sizeof(name), "%04d-%02d-%02d %s", year, mon, day, r->title[0] ? r->title : "Recording");
@@ -1767,6 +1802,12 @@ void courses_recording_path(const Recording *r, char *out, int outlen) {
     }
     safe_name(name, file, sizeof(file));
     snprintf(out, outlen, "%s/Recordings/%s.mp4", dir, file);
+}
+
+void courses_recording_path(const Recording *r, char *out, int outlen) {
+    char dir[2048];
+    courses_course_dir(dir, sizeof(dir));
+    recording_path_in(dir, r, out, outlen);
 }
 
 static bool fetch_waiting(const char *key) {
@@ -1935,9 +1976,34 @@ static bool slides_pending(const char *course) {
     return false;
 }
 
+// Files WeBeep answered with a sign-in page: the course list is asked for, which signs in, and then they go on
+static void sign_in_for_downloads(void) {
+    static bool asked;
+    bool any = false;
+    for (int i = 0; i < ndownloads; i++) any |= downloads[i].handle == NEEDS_SIGN_IN;
+    if (!any) {
+        asked = false;
+        return;
+    }
+    if (op.kind != OP_NONE) return;   // whatever is asked for now comes first (and may sign in itself)
+    if (!asked) {
+        asked = true;
+        op_start((Op){ .kind = OP_COURSES, .may_sign_in = !declined });
+        return;
+    }
+    asked = false;
+    for (int i = 0; i < ndownloads; i++) {
+        Download *d = &downloads[i];
+        if (d->handle != NEEDS_SIGN_IN) continue;
+        d->handle = CO.need_sign_in ? -2 : 0;   // the window was closed: it fails; else from the start
+        d->progress = -1;
+    }
+}
+
 static void poll_downloads(void) {
+    sign_in_for_downloads();
     int running = 0;
-    for (int i = 0; i < ndownloads; i++) running += downloads[i].handle != 0 && downloads[i].handle != DONE_WAITING;
+    for (int i = 0; i < ndownloads; i++) running += downloads[i].handle != 0 && downloads[i].handle != DONE_WAITING && downloads[i].handle != NEEDS_SIGN_IN;
     for (int i = 0; i < ndownloads; i++) {
         Download *d = &downloads[i];
         if (d->handle == DONE_WAITING) {   // complete: handed over when the slot is free
@@ -1946,6 +2012,7 @@ static void poll_downloads(void) {
             COPY(ready_course, d->course);
             ready_then = d->then;
             ready_page = d->page;
+            ready_seconds = d->seconds;
             memmove(d, d + 1, sizeof(*d) * (ndownloads - i - 1));
             ndownloads--;
             i--;
@@ -1966,6 +2033,7 @@ static void poll_downloads(void) {
         }
         WebState st;
         char msg[256] = "";
+        if (d->handle == NEEDS_SIGN_IN) continue;
         if (d->handle == AUDIO_RUNNING) {
             int r = audiox_poll(d->job, &d->progress, msg, sizeof(msg));
             st = r == 0 ? WEB_BUSY : r > 0 ? WEB_DONE : WEB_FAILED;
@@ -1990,15 +2058,22 @@ static void poll_downloads(void) {
                 d->progress = 0.4;
                 continue;
             }
-            st = copy_file(from, d->path) ? WEB_DONE : WEB_FAILED;
-            snprintf(msg, sizeof(msg), "no fixture %s", last ? last + 1 : d->url);
+            bool once = fake_once(from);
+            st = !once && copy_file(from, d->path) ? WEB_DONE : WEB_FAILED;
+            snprintf(msg, sizeof(msg), once ? "sign-in needed" : "no fixture %s", last ? last + 1 : d->url);
         } else if (d->handle == -2) {
             st = WEB_FAILED;
-            snprintf(msg, sizeof(msg), "cannot start");
+            snprintf(msg, sizeof(msg), d->signed_in ? "sign in to WeBeep first" : "cannot start");
         } else {
             st = web_download_poll(d->handle, &d->progress, msg, sizeof(msg));
         }
         if (st == WEB_BUSY) continue;
+        if (st == WEB_FAILED && !d->signed_in && !strcmp(msg, "sign-in needed") && (fake_dir || strstr(d->url, "webeep.polimi.it"))) {
+            d->signed_in = true;
+            d->handle = NEEDS_SIGN_IN;
+            running--;
+            continue;
+        }
         if (st == WEB_DONE && d->then != THEN_NOTHING) {
             d->handle = DONE_WAITING;
             running--;
@@ -2022,8 +2097,10 @@ bool courses_take_file(CourseFileReady *out) {
     COPY(out->course, ready_course);
     out->then = ready_then;
     out->page = ready_page;
+    out->seconds = ready_seconds;
     ready_path[0] = '\0';
     ready_page = -1;
+    ready_seconds = -1;
     return true;
 }
 
@@ -2138,8 +2215,7 @@ static void reload(bool may_sign_in) {
     if (CO.open >= 0) op_start((Op){ .kind = OP_COURSE, .may_sign_in = may_sign_in });
 }
 
-void courses_open(int i, bool may_sign_in) {
-    if (i < 0 || i >= CO.ncourses) return;
+static void show_course(int i) {   // its lists as they were saved
     if (CO.open != i) {
         // another course's page being read would land in this one's place (tabs switch directly)
         if (op.kind == OP_COURSE) {
@@ -2153,6 +2229,11 @@ void courses_open(int i, bool may_sign_in) {
         load_course(CO.courses[i].id);
         load_choices();
     }
+}
+
+void courses_open(int i, bool may_sign_in) {
+    if (i < 0 || i >= CO.ncourses) return;
+    show_course(i);
     long long age = (long long)time(NULL) - CO.updated;
     if (CO.updated && age >= 0 && age < PAGE_FRESH) return;   // read moments ago: shown as saved
     reload(may_sign_in);
@@ -2180,6 +2261,110 @@ void courses_play(const Recording *r) {
     op_start(o);
 }
 
+/* ---- files that are not on this Mac */
+
+static bool in_folder(const char *path, const char *folder) {   // one of the folders of the path
+    size_t n = strlen(folder);
+    for (const char *p = path; (p = strchr(p, '/')); p++)
+        if (!strncmp(p + 1, folder, n) && p[1 + n] == '/') return true;
+    return false;
+}
+
+// A recording saved from Webex has its name: "Matteo Matteucci's Personal Room-20261001 1421-1". It is the one of
+// that day, at about that time (the lists have the lecture's own), of a course of that teacher
+static bool same_webex_recording(const char *base, const char *date, const char *teachers) {
+    const char *room = strstr(base, "'s Personal Room-");
+    int y, m, d, hm, day, mon, year, h, min;
+    if (!room || sscanf(room + 17, "%4d%2d%2d %4d", &y, &m, &d, &hm) != 4) return false;
+    if (sscanf(date, "%d/%d/%d %d:%d", &day, &mon, &year, &h, &min) != 5 || d != day || m != mon || y != year) return false;
+    if (abs(hm / 100 * 60 + hm % 100 - (h * 60 + min)) > 45) return false;
+    char surname[64];
+    const char *from = room;
+    while (from > base && from[-1] != ' ') from--;
+    snprintf(surname, sizeof(surname), "%.*s", (int)(room - from), from);
+    return strlen(surname) > 2 && strcasestr(teachers, surname);
+}
+
+bool courses_find_remote(const char *file, const char *near, RemoteFile *out) {
+    memset(out, 0, sizeof(*out));
+    char page[LINK_LEN], base[400];
+    if (courses_stream_for_file(file, page, sizeof(page))) {   // deleted from the app, which wrote down where it is
+        out->kind = REMOTE_STREAM;
+        COPY(out->url, page);
+        return true;
+    }
+    const char *name = strrchr(file, '/');
+    name = name ? name + 1 : file;
+    base_of(file, base, sizeof(base));
+    // 5 its very path; its name 4 in that course's folder, 3 in the course that is near, 2 in any; 1 the day and the time
+    int best = 0, others = 0;
+    for (int c = 0; c < CO.ncourses; c++) {
+        char path[2100], dir[2048], folder[256];
+        course_file(CO.courses[c].id, path, sizeof(path));
+        char *text = read_file(path), *save = NULL;
+        if (!text) continue;
+        course_dir_of(CO.courses[c].name, dir, sizeof(dir));
+        safe_name(CO.courses[c].name, folder, sizeof(folder));
+        int here = in_folder(file, folder) ? 4 : near[0] && !strcmp(near, CO.courses[c].name) ? 3 : 2;
+        for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            char *f[10], full[2400];
+            int n = split(line, f, 10), score = 0;
+            RemoteFile r = { .course = c };
+            if (!strcmp(f[0], "M") && n >= 6 && f[4][0]) {
+                CourseFile m = { 0 };
+                COPY(m.folder, f[2]);
+                COPY(m.name, f[3]);
+                COPY(m.file, f[4]);
+                material_path_in(dir, &m, full, sizeof(full));
+                const char *own = strrchr(full, '/') + 1;
+                score = !strcmp(full, file) ? 5 : !strcmp(own, name) ? here : 0;
+                r.kind = REMOTE_FILE;
+                link_of(f[5], r.url, sizeof(r.url));
+            } else if (!strcmp(f[0], "R") && n >= 9) {
+                Recording rec = { 0 };
+                COPY(rec.key, f[2]);
+                COPY(rec.date, f[3]);
+                COPY(rec.title, f[5]);
+                recording_path_in(dir, &rec, full, sizeof(full));
+                char own[400], title[400];
+                base_of(full, own, sizeof(own));
+                safe_name(rec.title, title, sizeof(title));
+                // by hand from RecMan it has its title only, or its beginning, without what the teacher added
+                size_t len = strlen(base);
+                score = !strcmp(full, file) ? 5 : !strcmp(own, base) || !strcmp(title, base) || (len >= 20 && !strncmp(title, base, len)) ? here
+                      : same_webex_recording(base, rec.date, CO.courses[c].detail) ? 1 : 0;
+                const StreamEntry *e = find_stream(rec.key, NULL);
+                r.kind = e ? REMOTE_STREAM : REMOTE_RECORDING;
+                COPY(r.url, e ? e->path : "");
+                COPY(r.key, rec.key);
+            }
+            if (!score) continue;
+            if (score > best) {
+                best = score;
+                others = 0;
+                *out = r;
+            } else if (score == best && (strcmp(out->url, r.url) != 0 || strcmp(out->key, r.key) != 0)) {
+                others++;
+            }
+        }
+        free(text);
+    }
+    if (best <= 2 && others) best = 0;   // files of that name in several courses: not for us to choose
+    if (!best) memset(out, 0, sizeof(*out));   // REMOTE_NONE
+    return best > 0;
+}
+
+void courses_play_at(const RemoteFile *r, double seconds) {
+    if (!strcmp(CO.opening, r->key)) return;
+    show_course(r->course);
+    const Recording *rec = find_rec(r->key);
+    opener_abandon();
+    Op o = { .kind = OP_PLAY, .may_sign_in = true, .source = -1, .exact = true, .seconds = seconds };
+    COPY(o.key, r->key);
+    COPY(o.title, rec && rec->title[0] ? rec->title : "Recording");
+    op_start(o);
+}
+
 void courses_cancel_play(void) {
     if ((op.kind == OP_PLAY && !op.fetch) || (op.kind == OP_STREAM && !op.replace)) {
         task_cancel();
@@ -2194,7 +2379,7 @@ bool courses_is_stream(const char *path) {
 }
 
 static void stream_op(const char *path, double seconds, bool replace, bool may_sign_in) {
-    Op o = { .kind = OP_STREAM, .may_sign_in = may_sign_in, .seconds = seconds, .replace = replace };
+    Op o = { .kind = OP_STREAM, .may_sign_in = may_sign_in, .seconds = seconds, .replace = replace, .never_ask = replace && !may_sign_in };
     COPY(o.path, path);
     if (op.kind == OP_STREAM && !strcmp(op.path, path)) return;
     if (!replace) {   // opening it for a tab: whatever else was opening stops

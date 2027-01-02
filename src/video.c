@@ -62,9 +62,10 @@ static void audio_callback(void *buffer, unsigned int frames) {
     memset(out + got * 2, 0, (frames - got) * 2 * sizeof(float));
 }
 
-void video_audio_init(void) {
+void video_audio_init(bool muted) {
     InitAudioDevice();
     if (!IsAudioDeviceReady()) return;
+    if (muted) SetMasterVolume(0);   // the sound still sets the pace of the video
     stream = LoadAudioStream(AUDIO_RATE, 32, 2);
     SetAudioStreamCallback(stream, audio_callback);
     PlayAudioStream(stream);

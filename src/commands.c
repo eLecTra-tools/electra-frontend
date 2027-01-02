@@ -347,6 +347,12 @@ static bool state_value(const char *key, char *out, int len) {
     if (!strcmp(key, "courses.opening")) return OUT("%s", CO.opening[0] ? "true" : "false");
     if (!strcmp(key, "courses.materials")) return OUT("%d", CO.nmaterials);
     if (!strcmp(key, "clipboard")) return OUT("%s", app_copied_text());
+    if (!strncmp(key, "remote:", 7)) {   // where a file that is not on this Mac would come from
+        static const char *kinds[] = { "none", "stream", "recording", "file" };
+        RemoteFile rf;
+        courses_find_remote(key + 7, A.space ? A.spaces[A.space].name : "", &rf);
+        return OUT("%s %s", kinds[rf.kind], rf.kind == REMOTE_RECORDING ? rf.key : rf.url);
+    }
     if (!strcmp(key, "courses.busy")) return OUT("%d", CO.open >= 0 ? courses_busy(CO.courses[CO.open].name) : 0);
     if (!strcmp(key, "courses.downloads")) return OUT("%d", courses_downloads_active());
     if (!strncmp(key, "active.", 7)) {

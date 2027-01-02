@@ -796,6 +796,24 @@ void app_describe_link(const char *uri, const char *doc_path, char *out, int out
     }
 }
 
+// What a note links to is not on this Mac: from Webex or WeBeep, at the same minute or page
+static void open_remote(const LinkTarget *t) {
+    const char *name = base_name(t->path);
+    RemoteFile r;
+    if (!courses_find_remote(t->path, A.space ? A.spaces[A.space].name : "", &r)) {
+        toast(true, CO.signed_in ? "%s is not on this Mac, nor in the course pages opened so far" : "%s is not on this Mac. Sign in to your courses to open it from there", name);
+        return;
+    }
+    if (r.kind == REMOTE_FILE) {
+        courses_open_document(r.url, t->page, t->kind == LK_VIDEO ? t->seconds : -1);
+        toast(false, "%s is not on this Mac: opening it from WeBeep", name);
+        return;
+    }
+    if (r.kind == REMOTE_STREAM) app_open(r.url, -1, t->seconds, true);
+    else courses_play_at(&r, t->seconds);
+    toast(false, "%s is not on this Mac: playing it from Webex", name);
+}
+
 void app_follow_link(const char *uri, const char *doc_path) {
     LinkTarget t;
     parse_link(uri, doc_path, &t);
@@ -804,19 +822,15 @@ void app_follow_link(const char *uri, const char *doc_path) {
     case LK_VIDEO:
         if (courses_is_stream(t.path)) app_open(t.path, -1, t.seconds, true);   // a recording on Webex
         else if (access(t.path, R_OK) == 0) app_open(t.path, -1, t.seconds, true);
-        else {   // a downloaded recording the user deleted plays on Webex
-            char stream[PATH_LEN];
-            if (courses_stream_for_file(t.path, stream, sizeof(stream))) app_open(stream, -1, t.seconds, true);
-            else toast(true, "Recording not found: %s", base_name(t.path));
-        }
+        else open_remote(&t);
         break;
     case LK_PDF:
         if (!strncmp(t.path, "http", 4)) {   // a course document on WeBeep: fetched with the sign-in
-            courses_open_document(t.path, t.page);
+            courses_open_document(t.path, t.page, -1);
             char name[512];
             link_file_name(t.path, name, sizeof(name));
             toast(false, "Opening %s from WeBeep", name);
-        } else if (access(t.path, R_OK) != 0) toast(true, "Slides not found: %s", base_name(t.path));
+        } else if (access(t.path, R_OK) != 0) open_remote(&t);
         else app_open(t.path, t.page, -1, true);
         break;
     default:
@@ -2113,7 +2127,7 @@ static void draw_video(Rectangle view, Tab *tab) {
 
     bool reconnecting = courses_reconnecting(video_path(v)), failed = video_failed(v);
     Rectangle sign_in_btn = { 0 };
-    if (failed && !reconnecting && CO.need_sign_in) {   // the user closed the sign-in window, or the video is paused
+    if (failed && !reconnecting && CO.need_sign_in) {   // the user closed the sign-in window
         Vector2 c = { view.x + view.width / 2, view.y + (view.height - CONTROLS_H) / 2 };
         Rectangle box = { c.x - 170, c.y - 48, 340, 96 };
         ui_rounded(box, 0.15f, (Color){ 0, 0, 0, 190 });
@@ -3119,8 +3133,8 @@ static void add_course_recording(const char *file, const char *course) {
 }
 
 // A stream that broke gets a new link by itself. When that takes a sign-in, its window opens if the
-// video is being watched (playing); one the user closed stays closed until they ask for it.
-static void reconnect_stream(Tab *t) {
+// video is in sight or playing; one the user closed stays closed until they ask for it.
+static void reconnect_stream(Tab *t, bool in_sight) {
     if (!video_failed(t->video)) {
         t->retries = 0;
         t->retry_at = 0;
@@ -3133,11 +3147,11 @@ static void reconnect_stream(Tab *t) {
     if (t->retries && CO.need_sign_in) {   // the last try ended at a sign-in page
         if (t->retry_asked) t->sign_in_declined = true;
         t->retry_at = 0;   // at once, when they have
-        if (t->sign_in_declined || !playing) return;   // until the user signs in (anywhere), or plays it
+        if (t->sign_in_declined || !(playing || in_sight)) return;   // until the user signs in (anywhere), or looks at it
     } else if (GetTime() < t->retry_at) {
         return;
     }
-    bool ask = playing && !t->sign_in_declined;
+    bool ask = (playing || in_sight) && !t->sign_in_declined;
     if (!courses_reconnect(path, ask)) return;
     t->retry_asked = ask;
     t->retry_at = GetTime() + fmin(30, 5 << (t->retries < 3 ? t->retries : 3));
@@ -3158,6 +3172,8 @@ static void poll_courses(void) {
             add_course_recording(f.path, f.course);
         } else if (strncmp(f.path, "http", 4) != 0 && ends_with_ci(f.path, ".pdf")) {
             app_open_for(f.course, f.path, f.page, -1);
+        } else if (f.seconds >= 0 && is_video_file(f.path)) {
+            app_open_for(f.course, f.path, -1, f.seconds);
         } else {
             plat_open(f.path);
         }
@@ -3172,7 +3188,7 @@ static void poll_courses(void) {
         const char *path = video_path(v);
         if (!courses_is_stream(path)) continue;
         if (save && video_playing(v)) save_stream_position(v);
-        reconnect_stream(&A.tabs[i]);
+        reconnect_stream(&A.tabs[i], A.view == VIEW_LIBRARY && (i == A.active || A.tabs[i].beside));
     }
     if (save) last_save = GetTime();
 }
@@ -3330,11 +3346,14 @@ int main(int argc, char **argv) {
     }
 
     SetTraceLogLevel(getenv("ELECTRA_GUI_DEBUG") ? LOG_INFO : LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
+    // a script runs out of sight and without sound, unless ELECTRA_SHOW is set: the user may be working meanwhile
+    bool quiet = scripted && !getenv("ELECTRA_SHOW");
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | (quiet ? FLAG_WINDOW_HIDDEN : FLAG_VSYNC_HINT));
     plat_accept_opened_files();   // before the window: files given at launch come during its creation
     int wx, wy, ww = 1320, wh = 840;
     bool placed = session_window(&wx, &wy, &ww, &wh);
     InitWindow(ww, wh, "eLecTra");
+    if (quiet) plat_background();
     SetWindowMinSize(980, 720);
     if (placed) place_window(wx, wy, ww, wh);
     plat_style_titlebar(GetWindowHandle(), T.bg.r, T.bg.g, T.bg.b);
@@ -3343,7 +3362,7 @@ int main(int argc, char **argv) {
     UnloadImage(icon);
     SetExitKey(KEY_NULL);
     SetTargetFPS(0);   // paced by vsync and plat_wait_events
-    video_audio_init();
+    video_audio_init(quiet);
 
     A.dpi = GetWindowScaleDPI().x;
     ui_load_fonts(A.dpi);

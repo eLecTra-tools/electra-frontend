@@ -57,6 +57,11 @@ static struct {
 
 #define MSG(ret, obj, sel) ((ret (*)(id, SEL))objc_msgSend)((obj), sel_registerName(sel))
 
+void plat_background(void) {   // no Dock icon, never the active application
+    id app = MSG(id, (id)objc_getClass("NSApplication"), "sharedApplication");
+    ((BOOL (*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 1);   // accessory
+}
+
 static id nsstring(const char *s) {
     return ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), s);
 }
@@ -219,6 +224,8 @@ bool plat_trash(const char *path, char *err, int errlen) {
     return ok;
 }
 #else
+
+void plat_background(void) {}
 void plat_style_titlebar(void *native_window, unsigned char r, unsigned char g, unsigned char b) {
     (void)native_window; (void)r; (void)g; (void)b;
 }

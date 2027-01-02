@@ -11,7 +11,7 @@
 // The window's last place and size: false when there is none. Before the window is created.
 bool session_window(int *x, int *y, int *w, int *h);
 // Opens what the last session had. Files that are gone are left out; videos wait paused; recordings
-// on Webex connect when their tab is shown, without opening the sign-in window by themselves.
+// on Webex connect when their tab is shown, and the sign-in window opens only if they need it.
 void session_restore(void);
 void session_save(void);
 void session_autosave(void);   // every frame: saves when something changed, at most every few seconds

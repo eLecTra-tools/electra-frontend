@@ -228,6 +228,15 @@ test-session: $(TARGET) $(FIXTURES)
 test-split: $(TARGET) $(FIXTURES)
 	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/split.ectl
 
+# Links to files that are not on this Mac
+test-remote: $(TARGET) $(FIXTURES)
+	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi \
+	    ELECTRA_MATERIALS_DIR=$$d/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/remote.ectl
+
+# The university's session ending
+test-reauth: $(TARGET) $(FIXTURES)
+	tests/reauth_test.sh ./$(TARGET) build/fixtures
+
 # PDFs replaced while they are open
 test-reload: $(TARGET) $(FIXTURES)
 	tests/reload_test.sh ./$(TARGET) build/fixtures
@@ -242,7 +251,7 @@ test-lists: $(TARGET) $(FIXTURES)
 	d=$$(mktemp -d) && cd build/fixtures && TMPDIR=$$d XDG_CONFIG_HOME=$$d ELECTRA_FAKE_POLIMI=$(CURDIR)/build/fixtures/polimi \
 	    ELECTRA_MATERIALS_DIR=$$d/materials $(CURDIR)/$(TARGET) --script $(CURDIR)/tests/lists.ectl
 
-test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui test-signin test-session test-split test-lists test-groups test-reload
+test-gui: $(TARGET) $(FIXTURES) test-setup test-update-gui test-signin test-session test-split test-lists test-groups test-reload test-reauth test-remote
 	$(call gui_test,$(TARGET))
 
 test-gui-asan: $(TARGET)-asan $(FIXTURES)
@@ -254,6 +263,6 @@ test-gui-tsan: $(TARGET)-tsan $(FIXTURES)
 clean:
 	rm -rf build $(TARGET) $(TARGET)-asan $(TARGET)-tsan
 
-.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-signin test-session test-split test-lists test-groups test-reload test-gui test-gui-asan test-gui-tsan clean
+.PHONY: run install app release install-app test test-asan test-tsan test-stream test-stream-tsan test-all test-setup test-update test-update-gui test-signin test-session test-split test-lists test-groups test-reload test-reauth test-remote test-gui test-gui-asan test-gui-tsan clean
 
 -include $(OBJ:.o=.d)

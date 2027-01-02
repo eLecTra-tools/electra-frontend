@@ -237,3 +237,6 @@ The electra backend itself (`eLecTra.sh`) is a bash script: on Windows it needs 
 - An open PDF is read again when its file changes: `pdf_outdated` (`src/pdfview.c`) compares `st_ino`,
   size and `st_mtime`. On Windows `st_ino` is 0, so size and time decide, and a file open in MuPDF
   cannot be replaced: it would have to be opened with `FILE_SHARE_DELETE`.
+- Scripted runs (`--script`) use a hidden window and a muted device; `plat_background` (`platform.c`) also
+  keeps the app out of the Dock and never active, through AppKit. Elsewhere it does nothing: check that a
+  hidden GLFW window still renders there.

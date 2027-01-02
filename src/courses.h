@@ -106,7 +106,7 @@ void courses_cancel_play(void);
 // Streams: `path` is the Webex playback address, which names the recording for good
 bool courses_is_stream(const char *path);
 void courses_reopen(const char *path, double seconds);      // a closed stream, from history
-void courses_resume(const char *path, double seconds);      // the same, without opening the sign-in window
+void courses_resume(const char *path, double seconds);      // the same, for one the app opens by itself
 // A broken stream: a new link for its tab. may_sign_in: when Webex asks for it, the sign-in window
 // opens; closed by the user, or without may_sign_in, CO.need_sign_in is set. False: not now, something
 // else is being opened or signed in to.
@@ -168,7 +168,20 @@ void courses_document_made(const char *course, const char *pdf);
 int courses_documents(const char *course, CourseDocument *out, int max);   // latest first; reads the disk
 // A WeBeep file a note links to: fetched with the session into the temporary folder, then
 // handed over (THEN_OPEN, at `page`)
-void courses_open_document(const char *url, int page);
+void courses_open_document(const char *url, int page, double seconds);   // seconds: where a video starts, -1 none
+
+// A file of a course that is not on this Mac (deleted, or the notes come from another one), looked up by
+// its path, or its name, in the saved lists of the user's courses. near: the course that wins when several
+// have a file of that name (may be "").
+enum { REMOTE_NONE, REMOTE_STREAM, REMOTE_RECORDING, REMOTE_FILE };
+typedef struct {
+    int kind;                // REMOTE_STREAM: url is its page on Webex; _RECORDING: one never played yet; _FILE: on WeBeep
+    char url[LINK_LEN];
+    char key[160];           // REMOTE_RECORDING: for courses_play_at
+    int course;              // index in CO.courses
+} RemoteFile;
+bool courses_find_remote(const char *file, const char *near, RemoteFile *out);
+void courses_play_at(const RemoteFile *r, double seconds);
 
 // The temporary folder (streamed sound, on-demand files), emptied when the app quits
 void courses_temp_dir(char *out, int outlen);
@@ -197,6 +210,7 @@ typedef struct {
     int then;
     char course[256];        // the course it belongs to
     int page;                // a PDF's page to show, -1 none
+    double seconds;          // where a video starts, -1 none
 } CourseFileReady;
 bool courses_take_file(CourseFileReady *out);
 

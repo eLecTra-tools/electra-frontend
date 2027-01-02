@@ -34,7 +34,7 @@ static void fmt_date(const char *d, char *out, int outlen) {
 }
 
 void courses_view_entered(void) {
-    // a quiet check that the list is current: it never opens the sign-in window by itself
+    // a quiet check that the list is current: the sign-in window opens only if a second try needs it too
     static bool refreshed;
     if (CO.signed_in && !refreshed && !CO.loading) {
         refreshed = true;
@@ -895,7 +895,7 @@ static void document_row(Rectangle it, const CourseDocument *d, bool visible, bo
     float right = it.x + it.width - 10, by = it.y + (it.height - 30) / 2;
     static const struct { int icon; const char *name, *tip; } acts[] = {
         { ICON_FOLDER, "Show in Finder", "Show the PDF in Finder" },
-        { ICON_REFRESH, "Build again", "Build it again from its chapters, without asking the AI" },
+        { ICON_REFRESH, "Build again", "Build it again from its chapters. The AI rewrites only those that changed" },
         { ICON_LIST, "Edit the chapters", "Edit its chapters (a text file), then build it again" },
         { ICON_PLUS, "Add lectures", "Add lectures to it" },
     };

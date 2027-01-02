@@ -1,0 +1,55 @@
+# Notes whose slides and recordings are not on this Mac: from WeBeep and Webex, at the same page and minute
+open polimi/gone.pdf
+idle
+link "Open slide 2 of 00"
+expect toast ~ "00 - Intro.pdf is not on this Mac. Sign in to your courses"
+view courses
+click "button:Sign in"
+wait-until courses.signed_in == true 10
+# its course was never looked at: where the file is, is not known yet
+click Library
+link "Open slide 2 of 00"
+expect toast ~ "nor in the course pages opened so far"
+view courses
+click "Artificial Neural Networks and Deep Learning"
+wait-until courses.loading == false 10
+click Library
+expect active.title == gone
+link "Open slide 2 of 00"
+wait-until active.title == slides 10
+expect active.path ~ "/documents/"
+wait-until active.page == 2 5
+expect space == Library
+# a recording never played in the app, then the same once it is known
+expect "remote:/gone/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4" ~ "recording "
+tab gone
+link "Play recording from 00:12"
+expect toast ~ "playing it from Webex"
+wait-until active.kind == video 10
+expect active.title == "Lecture 9: Transfer Learning"
+wait-until active.time >= 12 5
+expect active.time <= 16
+pause
+expect "remote:/gone/Recordings/2026-11-19 Lecture 9 - Transfer Learning.mp4" ~ "stream fake://webex/rec1"
+# saved from Webex, with its name: the day, about the time, and the teacher
+tab gone
+link "Play recording from 00:20"
+wait-until active.time >= 20 10
+expect active.time <= 24
+pause
+expect "remote:/gone/Teo Matteucci's Personal Room-20261119 1800-1.mp4" == "none "
+expect "remote:/gone/Ugo Rossi's Personal Room-20261119 1407-1.mp4" == "none "
+tab gone
+link "Nowhere.pdf"
+expect toast ~ "Nowhere.pdf is not on this Mac, nor in the course pages"
+expect tabs == 3
+# a name that two courses have: the one of the folder, or the one being looked at; else it is not guessed
+view courses
+click "item:Economia e Organizzazione Aziendale II"
+wait-until courses.loading == false 10
+wait-until courses.materials == 1 10
+expect "remote:/x/00 - Intro.pdf" ~ "notes-of-105"
+expect "remote:/x/Artificial Neural Networks and Deep Learning/00 - Intro.pdf" ~ "slides.pdf"
+click Library
+expect "remote:/x/00 - Intro.pdf" == "none "
+quit
